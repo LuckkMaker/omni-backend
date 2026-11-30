@@ -82,6 +82,7 @@ from .st import target_STM32H7B0xx
 from .st import target_STM32L031x6
 from .st import target_STM32L432xx
 from .st import target_STM32L475xx
+from .st import target_STM32G4xx
 # from . import target_MAX32600
 # from . import target_MAX32620
 # from . import target_MAX32625
@@ -230,3 +231,6 @@ BUILTIN_TARGETS = {
           'apm32f427xg' : target_APM32F427xx.APM32F427xG,
           'apm32f465xe' : target_APM32F465xx.APM32F465xE,
          }
+
+# STM32G4 按型号别名注册（同一容量/系列共用一个目标类）
+BUILTIN_TARGETS.update(target_STM32G4xx.ALIASES)

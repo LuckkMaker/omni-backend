@@ -810,4 +810,1412 @@
     </flash_regions>
   </device>
   
+  <device part_number="stm32g431cbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431CBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431CB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431cbtxz" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431CBTxZ</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>112</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431CB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x1C000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431cbux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431CBUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431CB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431cbyx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431CBYx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431CB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431kbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431KBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431KB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431kbux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431KBUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431KB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431mbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431MBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431MB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431rbix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431RBIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431RB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431rbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431RBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431RB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431rbtxz" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431RBTxZ</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>112</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431RB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x1C000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g431vbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G431VBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G431VB</jlink_device>
+    <jlink_search>STM32G431</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g441cbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G441CBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G441CB</jlink_device>
+    <jlink_search>STM32G441</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g441cbux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G441CBUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G441CB</jlink_device>
+    <jlink_search>STM32G441</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g441cbyx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G441CBYx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G441CB</jlink_device>
+    <jlink_search>STM32G441</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g441kbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G441KBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G441KB</jlink_device>
+    <jlink_search>STM32G441</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g441kbux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G441KBUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G441KB</jlink_device>
+    <jlink_search>STM32G441</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g441mbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G441MBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G441MB</jlink_device>
+    <jlink_search>STM32G441</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g441rbix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G441RBIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G441RB</jlink_device>
+    <jlink_search>STM32G441</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g441rbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G441RBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G441RB</jlink_device>
+    <jlink_search>STM32G441</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g441vbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G441VBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>32</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G441VB</jlink_device>
+    <jlink_search>STM32G441</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473cbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473CBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473CB</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473cbux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473CBUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473CB</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473cctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473CCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473CC</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473ccux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473CCUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473CC</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473cetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473CETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473CE</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473ceux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473CEUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473CE</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473mbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473MBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473MB</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473mctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473MCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473MC</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473metx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473METx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473ME</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473meyx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473MEYx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473ME</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473pbix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473PBIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473PB</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473pcix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473PCIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473PC</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473peix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473PEIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473PE</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473qbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473QBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473QB</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473qctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473QCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473QC</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473qetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473QETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473QE</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473rbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473RBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473RB</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473rctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473RCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473RC</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473retx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473RETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473RE</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473vbhx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473VBHx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473VB</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473vbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473VBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473VB</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473vchx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473VCHx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473VC</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473vctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473VCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473VC</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473vehx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473VEHx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473VE</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g473vetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G473VETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G473VE</jlink_device>
+    <jlink_search>STM32G473</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474cbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474CBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474CB</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474cbux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474CBUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474CB</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474cctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474CCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474CC</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474ccux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474CCUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474CC</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474cetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474CETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474CE</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474ceux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474CEUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474CE</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474mbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474MBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474MB</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474mctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474MCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474MC</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474metx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474METx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474ME</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474meyx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474MEYx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474ME</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474pbix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474PBIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474PB</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474pcix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474PCIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474PC</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474peix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474PEIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474PE</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474qbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474QBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474QB</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474qctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474QCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474QC</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474qetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474QETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474QE</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474rbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474RBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474RB</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474rctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474RCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474RC</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474retx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474RETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474RE</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474vbhx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474VBHx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474VB</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474vbtx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474VBTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>128</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474VB</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x20000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474vchx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474VCHx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474VC</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474vctx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474VCTx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474VC</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474vehx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474VEHx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474VE</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g474vetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G474VETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G474VE</jlink_device>
+    <jlink_search>STM32G474</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g483cetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G483CETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G483CE</jlink_device>
+    <jlink_search>STM32G483</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g483ceux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G483CEUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G483CE</jlink_device>
+    <jlink_search>STM32G483</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g483metx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G483METx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G483ME</jlink_device>
+    <jlink_search>STM32G483</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g483meyx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G483MEYx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G483ME</jlink_device>
+    <jlink_search>STM32G483</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g483peix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G483PEIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G483PE</jlink_device>
+    <jlink_search>STM32G483</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g483qetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G483QETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G483QE</jlink_device>
+    <jlink_search>STM32G483</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g483retx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G483RETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G483RE</jlink_device>
+    <jlink_search>STM32G483</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g483vehx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G483VEHx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G483VE</jlink_device>
+    <jlink_search>STM32G483</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g483vetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G483VETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G483VE</jlink_device>
+    <jlink_search>STM32G483</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g484cetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G484CETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G484CE</jlink_device>
+    <jlink_search>STM32G484</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g484ceux" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G484CEUx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G484CE</jlink_device>
+    <jlink_search>STM32G484</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g484metx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G484METx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G484ME</jlink_device>
+    <jlink_search>STM32G484</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g484meyx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G484MEYx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G484ME</jlink_device>
+    <jlink_search>STM32G484</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g484peix" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G484PEIx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G484PE</jlink_device>
+    <jlink_search>STM32G484</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g484qetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G484QETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G484QE</jlink_device>
+    <jlink_search>STM32G484</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g484retx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G484RETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G484RE</jlink_device>
+    <jlink_search>STM32G484</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g484vehx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G484VEHx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G484VE</jlink_device>
+    <jlink_search>STM32G484</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="stm32g484vetx" source="builtin">
+    <vendor>ST</vendor>
+    <display_name>STM32G484VETx</display_name>
+    <core>Cortex-M4</core>
+    <num_cores>1</num_cores>
+    <flash_size>512</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <jlink_device>STM32G484VE</jlink_device>
+    <jlink_search>STM32G484</jlink_search>
+    <flash_regions>
+      <region start="0x08000000" length="0x80000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
 </devices>
