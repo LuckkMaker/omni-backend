@@ -23,11 +23,15 @@ import os
 import sys
 import threading
 import xml.etree.ElementTree as ET
-from typing import Optional
+from typing import Iterable, Optional
 from xml.dom import minidom
 
 # 线程锁（保护用户库文件读写；RLock 以支持 ensure_initialized 重入）
 _lock = threading.RLock()
+
+# XML 解析缓存：路径 → ((mtime_ns, size), 设备列表)
+# 避免逐设备查询时重复 ET.parse 整个文件（见 _scan_file）
+_scan_cache: dict[str, tuple[tuple[int, int], list[dict]]] = {}
 
 # XML schema 版本
 _XML_VERSION = 1
@@ -124,15 +128,47 @@ _initialized = False
 
 
 def _scan_file(path: str) -> list[dict]:
-    """解析 XML 文件为设备 dict 列表；文件不存在或出错返回 []。"""
-    if not path or not os.path.exists(path):
+    """解析 XML 文件为设备 dict 列表；文件不存在或出错返回 []。
+
+    结果按 ``(mtime_ns, size)`` 缓存：设备库上千条时，``is_target_registered`` /
+    ``get_device`` 这类逐设备查询会反复 ``ET.parse`` 同一份文件，退化成 O(n²)
+    （实测 2000 条 Pack 芯片时 ``GET /api/devices`` 要 40s）。文件一旦被写入，
+    签名随之变化，缓存自然失效，无需手动清理。
+    """
+    if not path:
         return []
+    signature = _file_signature(path)
+    if signature is None:
+        return []
+    with _lock:
+        cached = _scan_cache.get(path)
+        if cached is not None and cached[0] == signature:
+            # 返回浅拷贝：调用方可以改自己的 dict，不会污染缓存
+            return [dict(d) for d in cached[1]]
     try:
         tree = ET.parse(path)
         root = tree.getroot()
-        return [_element_to_device_dict(elem) for elem in root.findall("device")]
+        devices = [_element_to_device_dict(elem) for elem in root.findall("device")]
     except Exception:
         return []
+    with _lock:
+        _scan_cache[path] = (signature, devices)
+    return [dict(d) for d in devices]
+
+
+def _file_signature(path: str) -> Optional[tuple[int, int]]:
+    """文件签名（mtime_ns + 大小）；不存在/不可读返回 None。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _invalidate_scan_cache(path: str) -> None:
+    """写入后主动失效缓存（不依赖 mtime 精度）。"""
+    with _lock:
+        _scan_cache.pop(path, None)
 
 
 def _read_builtin() -> list[dict]:
@@ -324,6 +360,8 @@ def _write_xml(root: ET.Element, path: str) -> None:
     pretty = minidom.parseString(rough).toprettyxml(indent="  ", encoding="utf-8")
     with open(path, "wb") as f:
         f.write(pretty)
+    # 同一 mtime 精度内连续读写时签名可能不变，这里显式失效
+    _invalidate_scan_cache(path)
 
 
 def _write_user(devices: list[dict]) -> None:
@@ -458,6 +496,41 @@ def delete_device(part_number: str) -> bool:
         return True
 
 
+def upsert_devices(devices: list[dict]) -> None:
+    """批量插入或更新设备（写入用户库；内置型号同名时忽略）。
+
+    逐个 ``upsert_device`` 每次都要重读重写整份用户库 XML，导入上千条 Pack
+    芯片时会退化成 O(n²)（每次都做一遍全量序列化）。这里只读一次、写一次。
+    """
+    with _lock:
+        ensure_initialized()
+        builtin = {d["part_number"] for d in _read_builtin()}
+        merged = {d["part_number"]: d for d in _read_user()}
+        for device in devices:
+            if device["part_number"] in builtin:
+                continue
+            merged[device["part_number"]] = _normalize_source(device)
+        _write_user(list(merged.values()))
+
+
+def delete_devices(part_numbers: Iterable[str]) -> int:
+    """批量删除用户设备，返回实际删除数量（内置型号只读，自动跳过）。"""
+    drop = set(part_numbers)
+    if not drop:
+        return 0
+    with _lock:
+        ensure_initialized()
+        drop -= {d["part_number"] for d in _read_builtin()}
+        if not drop:
+            return 0
+        devices = _read_user()
+        kept = [d for d in devices if d["part_number"] not in drop]
+        removed = len(devices) - len(kept)
+        if removed:
+            _write_user(kept)
+        return removed
+
+
 def reimport_from_json() -> int:
     """从 device_info.json 把历史用户设备（source != builtin）导入用户库。
 
@@ -487,46 +560,71 @@ def reimport_from_json() -> int:
 # ── 可用性与烧录 ─────────────────────────
 
 
+def _pack_file_map() -> dict[str, bool]:
+    """已安装 Pack 名 → 文件是否仍存在（一次读清单，供批量判断复用）。"""
+    try:
+        from core.pack_manager import load_manifest, _resolve_manifest_path
+
+        manifest = load_manifest()
+    except Exception:
+        return {}
+    result: dict[str, bool] = {}
+    for entry in manifest:
+        name = entry.get("name")
+        if not name:
+            continue
+        pack_path = _resolve_manifest_path(entry)
+        result[name] = bool(pack_path) and os.path.isfile(pack_path)
+    return result
+
+
+def _flm_target_registered(part_number: str) -> bool:
+    """FLM 自定义芯片是否已注册到 pyOCD 的 TARGET。"""
+    try:
+        from pyocd.target import TARGET, normalise_target_type_name
+
+        return normalise_target_type_name(part_number) in TARGET
+    except Exception:
+        return False
+
+
+def available_map(devices: Iterable[dict]) -> dict[str, bool]:
+    """批量计算「是否可实际烧录」，返回 part_number → bool。
+
+    与逐个 ``is_target_registered`` 语义一致，但 Pack 清单只读一次、
+    不再为每个设备重查设备库，避免上千条芯片时的 O(n²)。
+    """
+    pack_files: Optional[dict[str, bool]] = None
+    result: dict[str, bool] = {}
+    for device in devices:
+        part_number = device.get("part_number", "")
+        source = device.get("source", "builtin")
+        if source == "builtin":
+            # 内置芯片有 pyOCD 驱动，始终可用
+            result[part_number] = True
+        elif source == "pack":
+            # 不能只看清单里的 file_exists——import_pack 不写该字段（它只是
+            # list_installed_packs 的临时派生值），否则所有 Pack 芯片都会被误报“不可烧录”。
+            if pack_files is None:
+                pack_files = _pack_file_map()
+            result[part_number] = pack_files.get(device.get("pack", ""), False)
+        elif source == "flm":
+            # FLM 自定义芯片：FLM 文件存在且已注册到 pyOCD 的 TARGET 才算可烧录
+            flm_path = device.get("flm_path", "")
+            result[part_number] = bool(
+                flm_path and os.path.exists(flm_path) and _flm_target_registered(part_number)
+            )
+        else:
+            result[part_number] = False
+    return result
+
+
 def is_target_registered(part_number: str) -> bool:
-    """检查设备是否可实际烧录。"""
+    """检查设备是否可实际烧录（单设备查询；批量请用 ``available_map``）。"""
     device = get_device(part_number)
     if device is None:
         return False
-
-    source = device.get("source", "builtin")
-
-    if source == "builtin":
-        # 内置芯片有 pyOCD 驱动，始终可用
-        return True
-
-    if source == "pack":
-        # Pack 导入的芯片：检查 Pack 文件是否仍然存在。
-        # 不能只看清单里的 file_exists——import_pack 不写该字段（它只是
-        # list_installed_packs 的临时派生值），否则所有 Pack 芯片都会被误报“不可烧录”。
-        try:
-            from core.pack_manager import load_manifest, _resolve_manifest_path
-            manifest = load_manifest()
-            pack_name = device.get("pack", "")
-            for entry in manifest:
-                if entry.get("name") == pack_name:
-                    pack_path = _resolve_manifest_path(entry)
-                    return bool(pack_path) and os.path.isfile(pack_path)
-            return False
-        except Exception:
-            return False
-
-    if source == "flm":
-        # FLM 自定义芯片：FLM 文件存在且已注册到 pyOCD 的 TARGET 才算可烧录
-        flm_path = device.get("flm_path", "")
-        if not flm_path or not os.path.exists(flm_path):
-            return False
-        try:
-            from pyocd.target import TARGET, normalise_target_type_name
-            return normalise_target_type_name(device["part_number"]) in TARGET
-        except Exception:
-            return False
-
-    return False
+    return available_map([device]).get(part_number, False)
 
 
 def get_device_availability(part_number: str) -> str:

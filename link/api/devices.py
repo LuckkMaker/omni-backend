@@ -67,8 +67,17 @@ class CustomDeviceCreate(BaseModel):
 
 def _enrich_device(device: dict) -> dict:
     """为设备 dict 添加 available 字段（是否可实际烧录）"""
-    device["available"] = database.is_target_registered(device["part_number"])
-    return device
+    return {**device, "available": database.is_target_registered(device["part_number"])}
+
+
+def _enrich_devices(devices: list[dict]) -> list[dict]:
+    """批量补充 available 字段。
+
+    逐个调用 ``_enrich_device`` 会为每台设备重查一次设备库/Pack 清单，
+    芯片上千条时列表接口会慢到几十秒；这里一次算完。
+    """
+    availability = database.available_map(devices)
+    return [{**d, "available": availability.get(d["part_number"], False)} for d in devices]
 
 
 # ── 路由 ─────────────────────────────────
@@ -78,16 +87,17 @@ def _enrich_device(device: dict) -> dict:
 async def list_devices():
     """列出所有支持的设备（完整目录，含可用状态）"""
     devices = database.list_devices()
-    return {"devices": [_enrich_device(d) for d in devices]}
+    return {"devices": _enrich_devices(devices)}
 
 
 @router.get("/sources/summary")
 async def get_source_summary():
     """获取各来源的设备数量统计"""
+    devices = database.list_devices()
     summary = database.get_source_summary()
     # 统计可实际烧录的设备数
-    devices = database.list_devices()
-    available_count = sum(1 for d in devices if database.is_target_registered(d["part_number"]))
+    availability = database.available_map(devices)
+    available_count = sum(1 for ok in availability.values() if ok)
     summary["available"] = available_count
     summary["metadata_only"] = summary["total"] - available_count
     return summary
