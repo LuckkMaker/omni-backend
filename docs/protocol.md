@@ -157,3 +157,21 @@ USB 相关错误码（响应 `code` 字段，`success=false`）：
 `hid_busy`、`hid_read_failed`、`hid_write_failed`、`hid_feature_failed`、
 `hid_invalid`、`winusb_unavailable`、`winusb_not_found`、`winusb_open_failed`、
 `winusb_transfer_failed`、`winusb_invalid`。
+
+## 9. RTOS 扩展路由（protocol 1 内新增）
+
+只读接口，目标必须已暂停且已加载 ELF；返回规范化的任务/线程快照，供 CLI 与 GUI 共用。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/probes/{uid}/zone/rtos?rtos=auto&stack=0` | 自动检测或指定 `freertos`/`rtx5`/`threadx`/`zephyr`/`argon`；`stack=1` 时附带 FreeRTOS 任务栈剩余 |
+
+响应字段：
+
+- `detected` / `rtos.id` / `rtos.name` / `halted` / `scheduler_running`
+- `stack_supported`：当前 RTOS 是否支持栈剩余扫描（仅 FreeRTOS 为 true）
+- `count` / `tasks[]`：`id`、`name`、`state`、`state_kind`、`state_id`、`priority`、
+  `current`、`sp`、`description`、`kind`、`stack`
+- `stack`：`{"free_bytes": int, "truncated": bool, "source": "fill-0xA5"}`；
+  从 TCB 的 `pxStack` 向上扫描 0xA5 填充，`free_bytes` 为高水位剩余栈；未请求或不支持时为 `null`
+- `state_kind`：`running` / `ready` / `blocked` / `suspended` / `terminated` / `handler` / `unknown`

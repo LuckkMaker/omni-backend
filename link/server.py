@@ -29,7 +29,7 @@ import uvicorn
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from api import probes, flash, targets, files, devices, commander, rtt, tools, monitor, system, packs, zone
+from api import probes, flash, targets, files, devices, commander, rtt, tools, monitor, system, packs, zone, rtos
 from omni_tools import router as omni_tool_router
 from core.events import event_manager
 from core.probe_monitor import probe_monitor
@@ -42,7 +42,7 @@ from core import toolchain
 from common import omni_service
 
 # 后端版本号（link 服务独立发版：link-vX.Y.Z）
-BACKEND_VERSION = "0.3.2"
+BACKEND_VERSION = "0.5.0"
 
 # CLI ↔ 后端协议版本（只增不改语义；见 docs/protocol.md）
 PROTOCOL_VERSION = 1
@@ -137,6 +137,7 @@ app.include_router(monitor.router, prefix="/api", tags=["monitor"])
 app.include_router(system.router, prefix="/api", tags=["system"])
 app.include_router(tools.router, prefix="/api", tags=["tools"])
 app.include_router(zone.router, prefix="/api", tags=["zone"])
+app.include_router(rtos.router, prefix="/api", tags=["rtos"])
 app.include_router(omni_tool_router.router, prefix="/api", tags=["omni-tool"])
 
 # POST /api/system/shutdown：由 common 统一实现（含看门狗）
