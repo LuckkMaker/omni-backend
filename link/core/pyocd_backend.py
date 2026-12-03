@@ -51,6 +51,9 @@ class ProbeSession:
     target_info: Optional[TargetInfo] = None
     connected_at: float = 0.0
     error: Optional[str] = None
+    # 建立连接时使用的 pyOCD connect_mode（halt/attach/pre-reset/under-reset）。
+    # 供"已连接且模式一致时复用会话、不再强制重连"判断使用。
+    connect_mode: Optional[str] = None
 
 
 # 会话关闭回调：供其他模块（如 zone）注册以清理其按 uid 维护的会话态（如断点表）。
@@ -101,6 +104,8 @@ class PyOCDBackend(BackendInterface):
         # 正在进行的连接尝试（uid -> 开始时间 monotonic）。连接是原生阻塞调用，
         # 超时后线程无法取消；用它阻止用户连续重试时叠加更多卡死的线程。
         self._connect_inflight: dict[str, float] = {}
+        # 健康探测"无法判定"告警节流（uid -> 上次告警 monotonic），避免每 2s 刷屏
+        self._health_warn_at: dict[str, float] = {}
 
     # ── 探针扫描 ──────────────────────────────────────────────
 
@@ -194,10 +199,12 @@ class PyOCDBackend(BackendInterface):
             result.extend(self._probe_info_cache.values())
             seen.update(self._probe_info_cache)
 
-        # 补上"我们正持有活动会话、但被枚举隐藏"的探针（用缓存的初始信息）
+        # 补上"我们正持有会话、但被枚举隐藏"的探针（用缓存的初始信息）。
+        # 判定条件不限于 CONNECTED：只要还有底层会话对象就不要让探针从列表消失，
+        # 否则前端会把它当成"未连接/已拔出"，而实际调试仍在进行。
         with self._lock:
             session_ids = {uid for uid, s in self._sessions.items()
-                           if s.state == ProbeState.CONNECTED}
+                           if s.state == ProbeState.CONNECTED or s.session is not None}
         for uid in session_ids - seen:
             if uid in self._probe_info_cache:
                 result.append(self._probe_info_cache[uid])
@@ -260,9 +267,36 @@ class PyOCDBackend(BackendInterface):
         current_uids = {p.uid for p in current_probes}
 
         with self._lock:
-            # 正持有活动会话的探针 = 物理上仍存在，即使枚举看不到
+            # 自愈：底层 pyOCD 会话仍处于打开状态、但状态被瞬态事件置成了非 CONNECTED
+            # （实测：连接成功后状态偶发不是 CONNECTED）。若不纠正，监控会把该探针当成
+            # "未占用"，在 WinUSB 独占导致枚举看不到它时误判拔出并移除，前端随即显示
+            # 断开（但实际调试仍可用）。
+            for uid, s in self._sessions.items():
+                if s.state == ProbeState.CONNECTED or s.session is None:
+                    continue
+                try:
+                    is_open = bool(getattr(s.session, "is_open", False))
+                except Exception:
+                    is_open = False
+                if not is_open:
+                    continue
+                logger.warning(
+                    "Session state self-healed: uid=%s %s -> connected (pyocd session open)",
+                    uid, s.state.value,
+                )
+                s.state = ProbeState.CONNECTED
+                s.error = None
+
+            # 正持有活动会话的探针 = 物理上仍存在，即使枚举看不到。
+            # 判定条件放宽为"有底层会话对象"：只要会话还在，就绝不判拔出；
+            # 真实失联由 _probe_alive 的 DP 读失败转入去抖，而不是靠状态枚举。
+            # 连接中只保护 TTL 内的尝试：卡死超过 TTL 的连接不应让探针永不判拔出。
+            now_mono = time.monotonic()
             engaged = {uid for uid, s in self._sessions.items()
-                       if s.state == ProbeState.CONNECTED}
+                       if s.state == ProbeState.CONNECTED
+                       or s.session is not None
+                       or (uid in self._connect_inflight
+                           and now_mono - self._connect_inflight[uid] < CONNECT_INFLIGHT_TTL)}
 
             added = []
             removed = []
@@ -279,16 +313,44 @@ class PyOCDBackend(BackendInterface):
                     # 枚举可见：存在，恢复，清除待确认拔除计数
                     self._missing_polls.pop(uid, None)
                 elif uid in engaged:
-                    # 枚举隐藏但会话仍 CONNECTED：可能是 WinUSB 独占（在线）。
-                    # 做一次轻量健康探测以区分"独占隐藏（仍在线）"与"物理拔出（失联）"：
-                    #   - 存活 → 独占隐藏，恢复，绝不判拔出（保留既有修复）
-                    #   - 失联 → 落入下方去抖累计，达阈值才确认拔出（修复"物理拔出永不判 removed"）
+                    # 枚举隐藏但有会话（独占打开属正常现象）：做一次轻量健康探测，
+                    # 只有明确失联时才进入下方去抖，避免把正常运行中的会话误拆。
                     if self._probe_alive(uid):
                         self._missing_polls.pop(uid, None)
                         continue
+                    logger.info("Probe health check failed (engaged): uid=%s cached=%s",
+                                uid, uid in self._probe_info_cache)
+                else:
+                    # 诊断：枚举缺失且既无会话也非连接中。记录会话状态，便于定位
+                    # "连接成功后状态却不是 connected" 这类误判。
+                    si = self._sessions.get(uid)
+                    if si is not None and self._missing_polls.get(uid, 0) == 0:
+                        logger.info(
+                            "Probe not enumerated while session exists: uid=%s state=%s "
+                            "has_session=%s backend=%s",
+                            uid, si.state.value, si.session is not None, id(self),
+                        )
                 # 枚举缺失且（无会话 或 健康探测失联）：累计去抖，达阈值才确认拔出
                 self._missing_polls[uid] = self._missing_polls.get(uid, 0) + 1
                 if self._missing_polls[uid] >= REMOVAL_GRACE_POLLS:
+                    si = self._sessions.get(uid)
+                    # 携带全部会话键/状态：用于定位"会话明明存在却 engaged=False"（如 uid
+                    # 字符串不一致、状态被误置、或监控拿到了另一个 backend 实例）
+                    sess_dump = {u: s.state.value for u, s in self._sessions.items()}
+                    logger.info(
+                        "Probe removal confirmed: uid=%s engaged=%s cached=%s "
+                        "missing_polls=%d session_state=%s sessions=%s inflight=%s backend=%s",
+                        uid, uid in engaged, uid in self._probe_info_cache,
+                        self._missing_polls[uid],
+                        si.state.value if si else None, sess_dump,
+                        list(self._connect_inflight), id(self),
+                    )
+                    event_manager.log(
+                        "info",
+                        f"Probe removal confirmed: {uid} "
+                        f"(engaged={uid in engaged}, cached={uid in self._probe_info_cache}, "
+                        f"missing_polls={self._missing_polls[uid]})",
+                    )
                     removed.append(uid)
                     self._known_probe_uids.discard(uid)
                     self._missing_polls.pop(uid, None)
@@ -303,29 +365,111 @@ class PyOCDBackend(BackendInterface):
 
         return added, removed
 
+    def _set_session_state(self, session_info: ProbeSession,
+                           state: ProbeState, reason: str) -> None:
+        """更新会话状态并记录迁移（调用方必须持有 self._lock）。
+
+        统一收口状态写入：此前多处直接赋值，状态被意外改写时没有任何痕迹，
+        导致"会话明明还在跑、状态却不是 connected"难以定位。
+        """
+        prev = session_info.state
+        session_info.state = state
+        if prev != state:
+            # 会话状态变了，旧快照即过期：/api/probes 若继续返回旧快照，前端可能用它
+            # 覆盖刚收到的 probe.connected 事件（实机：连接后列表仍显示 connecting，
+            # 连接图标一直是"未连接"）。丢弃快照，下次查询强制重建。
+            self._states_snapshot = None
+            logger.info(
+                "Session state: uid=%s %s -> %s (%s, backend=%s)",
+                session_info.uid, prev.value, state.value, reason, id(self),
+            )
+
     def _probe_alive(self, probe_uid: str) -> bool:
         """轻量健康探测：区分 WinUSB 独占隐藏（仍在线）与物理拔出（失联）。
 
-        仅对"枚举缺失但会话仍 CONNECTED"的探针调用。借助 op_lock 非阻塞加锁做一次
-        寄存器读（避免与 API 调试操作并发污染 DAP）；探测失败视为失联。
+        仅对"枚举缺失但有会话"的探针调用。借助 op_lock 非阻塞加锁做一次
+        底层访问（避免与 API 调试操作并发污染 DAP）；探测失败视为失联。
+        状态枚举不参与判定：只要底层会话对象仍在打开状态，就按实际链路探测，
+        避免状态被瞬态事件误置时把正常会话判成拔出。
+
+        必须用 DP IDR 读（probe.read_dp）而不是 core 寄存器读：
+          1. pyOCD 没有 target.read_core_registers()（只有 read_core_registers_raw），
+             旧实现每次调用都抛 AttributeError，探测恒定失败；
+          2. 读 core 寄存器要求 core 处于 halt，目标一旦在运行也必然失败。
+        两者都会把"连接正常、只是被 WinUSB 独占而从枚举里消失"的探针误判为物理
+        拔出，约 4s 后自动拆掉会话（表现为连上后自动断开）。DP 访问只要求探针与
+        目标的 SWD 链路可用，探针真正拔出时底层 USB 传输才会抛异常。
         """
         with self._lock:
             session_info = self._sessions.get(probe_uid)
-        if session_info is None or session_info.state != ProbeState.CONNECTED:
+        if session_info is None:
             return False
         py_session = getattr(session_info, "session", None)
-        target = getattr(py_session, "target", None) if py_session else None
-        if target is None:
+        if py_session is None:
             return False
+        # 会话已关闭（close 完成）说明不是"独占隐藏"，无需再做 DP 读
+        try:
+            if not bool(getattr(py_session, "is_open", True)):
+                return False
+        except Exception:
+            pass
         op_lock = self.get_op_lock(probe_uid)
         if op_lock is None or not op_lock.acquire(blocking=False):
             # 正被 API 使用（大概率仍在枚举/操作中）：保守视为在线，避免误拆正常会话
             return True
         try:
-            target.read_core_registers(["pc"])
+            probe = getattr(py_session, "probe", None)
+            target = getattr(py_session, "target", None)
+            last_exc: Exception | None = None
+            # 连续两次探测：USB 链路偶发争用（与 250ms 状态轮询同用一条 ST-Link 链路）
+            # 会产生瞬时错误，单次失败不足以判定拔出。
+            for attempt in range(2):
+                try:
+                    if probe is not None:
+                        probe.read_dp(0x00)  # 读 DP IDR：不要求 core 暂停
+                    elif target is not None:
+                        target.read_core_registers_raw(["pc"])
+                    else:
+                        return False
+                    return True
+                except NotImplementedError:
+                    # 个别探针后端未实现 DP 读：保守视为在线，避免误拆
+                    logger.debug("Probe health check: DP read unsupported, assume alive (uid=%s)",
+                                 probe_uid)
+                    return True
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    if attempt == 0:
+                        time.sleep(0.2)
+            assert last_exc is not None
+            # 区分"探针真的没了"与"链路暂时不可用"：
+            #   - 物理拔出 → USB 层报 ENODEV / "No such device" / ProbeDisconnected
+            #   - USB 忙/超时/并发争用 → 超时、"Entity not found"（libusb 瞬时错误）等
+            # 只有明确的"设备消失"信号才判拔出；其余一律视为无法判定 → 仍在线。
+            # （Windows libusb 的 "Entity not found" 是常见的瞬时错误，不能当成拔出。）
+            text = f"{type(last_exc).__name__} {last_exc}".lower()
+            if ("no such device" in text or "enodev" in text
+                    or "disconnected" in text):
+                logger.info("Probe health check: device gone (uid=%s): %s: %s",
+                            probe_uid, type(last_exc).__name__, last_exc)
+                # 同步到 UI 日志，便于用户侧直接看到判定原因
+                event_manager.log(
+                    "warning",
+                    f"Probe health check failed ({probe_uid[:16]}): "
+                    f"{type(last_exc).__name__}: {last_exc}",
+                )
+                return False
+            logger.info("Probe health check inconclusive (uid=%s): %s: %s",
+                        probe_uid, type(last_exc).__name__, last_exc)
+            now = time.monotonic()
+            if now - self._health_warn_at.get(probe_uid, 0.0) >= 10.0:
+                self._health_warn_at[probe_uid] = now
+                event_manager.log(
+                    "warning",
+                    f"Probe health check inconclusive ({probe_uid[:16]}): "
+                    f"{type(last_exc).__name__}: {last_exc}",
+                )
             return True
-        except Exception:
-            return False
         finally:
             op_lock.release()
 
@@ -373,7 +517,8 @@ class PyOCDBackend(BackendInterface):
                 if session_info is None:
                     session_info = ProbeSession(uid=probe_uid)
                     self._sessions[probe_uid] = session_info
-                session_info.state = ProbeState.ERROR
+                self._set_session_state(
+                    session_info, ProbeState.ERROR, "connect rejected: previous attempt running")
                 session_info.error = msg
                 logger.warning("Connect to %s rejected: previous attempt still running", probe_uid)
                 return False
@@ -430,6 +575,21 @@ class PyOCDBackend(BackendInterface):
                 event_manager.log("error", f"Failed to attach CMSIS-Pack: {e}")
                 return False
 
+        # 已连接且连接模式没变：直接复用会话，不再关闭-重开。
+        # Zone 启动会话时会带 force=True 请求"绑定连接模式"，但若当前连接本来就是
+        # 同一模式，重连纯属多余：Windows 下 WinUSB 探针关闭旧会话再重新 open 可能
+        # 长时间等待甚至超时，而目标本来就在线。只有模式确实不同才需要重连。
+        requested_mode = connect_mode or 'halt'
+        with self._lock:
+            existing = self._sessions.get(probe_uid)
+            if existing and existing.state == ProbeState.CONNECTED:
+                if not force or existing.connect_mode == requested_mode:
+                    logger.info(
+                        "Connect reused: uid=%s already connected (mode=%s, force=%s)",
+                        probe_uid, existing.connect_mode, force,
+                    )
+                    return True
+
         # 等上一次断开的旧句柄真正释放后再重建连接。
         # 否则 J-Link 等探针会因旧 session.close() 尚未完成（在后台线程）而并发抢占
         # 同一仿真器，新 open() 报 "No emulator with serial number ... found"。
@@ -437,10 +597,6 @@ class PyOCDBackend(BackendInterface):
 
         with self._lock:
             existing = self._sessions.get(probe_uid)
-            if existing and existing.state == ProbeState.CONNECTED:
-                if not force:
-                    return True
-                # force=True：关闭旧会话后以新参数重连
             old_session = existing.session if existing else None
 
             # 创建或更新会话记录
@@ -459,13 +615,13 @@ class PyOCDBackend(BackendInterface):
                 # 清除旧会话在目标上的硬件断点（FPB），避免残留影响重连后的调试
                 self._clear_hw_breakpoints(old_session)
                 old_session.close()
-                event_manager.log("info", f"Closed stale session for {probe_uid[:16]} before reconnect")
+                event_manager.log("info", f"Closed stale session for {probe_uid} before reconnect")
             except Exception:
                 pass
             finally:
                 self._notify_session_closed(probe_uid)
 
-        event_manager.log("info", f"Connecting to probe {probe_uid[:16]}...")
+        event_manager.log("info", f"Connecting to probe {probe_uid}...")
 
         # 确定目标型号
         target_override = target or self._pending_target or self.DEFAULT_TARGET
@@ -681,13 +837,15 @@ class PyOCDBackend(BackendInterface):
                 with self._lock:
                     # 没有建立任何 session：回落到“未连接”，用户可直接重试，
                     # 不让探针卡在 error（错误文本仍保留在 session.error 供 API 透传）。
-                    session_info.state = ProbeState.DISCONNECTED
+                    self._set_session_state(
+                        session_info, ProbeState.DISCONNECTED, "connect returned no session")
                     session_info.error = last_error
                 return False
 
             with self._lock:
                 session_info.session = session
-                session_info.state = ProbeState.CONNECTED
+                self._set_session_state(session_info, ProbeState.CONNECTED, "connect succeeded")
+                session_info.connect_mode = requested_mode
                 session_info.connected_at = time.time()
                 session_info.error = None
 
@@ -696,7 +854,7 @@ class PyOCDBackend(BackendInterface):
             with self._lock:
                 session_info.target_info = target_info
 
-            event_manager.log("info", f"Connected to {probe_uid[:16]}")
+            event_manager.log("info", f"Connected to {probe_uid}")
             if target_info:
                 event_manager.log("info", f"Target: {target_info.part_number} ({target_info.core})")
 
@@ -734,7 +892,10 @@ class PyOCDBackend(BackendInterface):
             with self._lock:
                 # 未拿到 session 的失败同样回落到 disconnected；已有 session 的异常
                 # 仍标记 error，避免把“连着但状态异常”误报成未连接。
-                session_info.state = ProbeState.DISCONNECTED if session is None else ProbeState.ERROR
+                self._set_session_state(
+                    session_info,
+                    ProbeState.DISCONNECTED if session is None else ProbeState.ERROR,
+                    f"connect exception: {e}")
                 session_info.error = str(e)
             event_manager.log("error", f"Connection failed: {e}")
             event_manager.emit("probe.disconnected", {"uid": probe_uid, "reason": "error"})
@@ -752,6 +913,14 @@ class PyOCDBackend(BackendInterface):
             # 用户显式断开 = 明确要求复位连接状态：清掉"连接进行中"标记，允许立刻重连。
             # （真卡死的原生线程仍受 DLL 锁等待上限保护，不会把新请求无限拖住。）
             self._connect_inflight.pop(probe_uid, None)
+            # 会话已移除，旧快照过期，强制下次查询重建
+            if session_info is not None:
+                self._states_snapshot = None
+        if session_info is not None:
+            # 记录被断开的会话状态：帮助区分"用户主动断开"与"监控误判拔出"
+            logger.info("Disconnect requested: uid=%s state=%s has_session=%s backend=%s",
+                        probe_uid, session_info.state.value,
+                        session_info.session is not None, id(self))
 
         if session_info and session_info.session:
             # 先通知前端探针已断开，UI 立即更新
@@ -914,7 +1083,7 @@ class PyOCDBackend(BackendInterface):
             if session_info is None:
                 session_info = ProbeSession(uid=probe_uid)
                 self._sessions[probe_uid] = session_info
-            session_info.state = ProbeState.ERROR
+            self._set_session_state(session_info, ProbeState.ERROR, "abort_connect")
             session_info.error = error
         event_manager.log("error", f"Connect aborted: {error}")
         event_manager.emit("probe.disconnected", {"uid": probe_uid, "reason": "timeout"})
@@ -1161,9 +1330,13 @@ class PyOCDBackend(BackendInterface):
                     session=session,
                     state=ProbeState.CONNECTED,
                     connected_at=time.time(),
+                    # set_target 使用 pyOCD 默认连接模式
+                    connect_mode="halt",
                 )
                 session_info.target_info = self._extract_target_info(session)
                 self._sessions[probe_uid] = session_info
+                # 会话状态变化，旧快照过期
+                self._states_snapshot = None
 
             event_manager.log("info", f"Target set to {part_number}")
             event_manager.emit("probe.connected", {

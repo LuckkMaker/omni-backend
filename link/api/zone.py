@@ -103,6 +103,10 @@ class DisasmRequest(BaseModel):
     address: int
     length: int = 64
     max_instructions: int = 32
+    # ELF 路径（可选）：该 uid 尚未加载 ELF 时按此路径补加载后再反汇编。
+    # 前端始终持有自己加载的 ELF 路径，可在后端缓存/会话状态不同步时自愈，
+    # 避免只返回 "No ELF loaded" 导致反汇编视图一直空白。
+    elf_path: str | None = None
 
 
 class ReadRegistersRequest(BaseModel):
@@ -664,6 +668,7 @@ async def zone_remove_breakpoint(uid: str, address: int):
 async def zone_elf_load(uid: str, req: ElfLoadRequest):
     """加载 ELF/AXF 文件，构建源码/反汇编视图"""
     result = await asyncio.to_thread(elf_backend.load_elf, uid, req.path)
+    logger.info("Zone ELF load: uid=%r path=%s success=%s", uid, req.path, result.get("success"))
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result.get("error", "ELF load failed"))
     return result
@@ -1016,10 +1021,20 @@ async def zone_clear_breakpoints(uid: str):
 @router.post("/probes/{uid}/zone/disasm")
 async def zone_disasm(uid: str, req: DisasmRequest):
     """反汇编指定地址"""
+    # 自愈：前端认为 ELF 已加载、但后端没有该 uid 的缓存（如会话/uid 状态不同步）时，
+    # 按前端携带的路径补加载一次，避免反汇编永久空白。
+    if not elf_backend.is_loaded(uid) and req.elf_path:
+        logger.info("Zone disasm: ELF not loaded for uid=%r, reloading from %s", uid, req.elf_path)
+        loaded = await asyncio.to_thread(elf_backend.load_elf, uid, req.elf_path)
+        if not loaded.get("success"):
+            logger.warning("Zone disasm: on-demand ELF load failed uid=%r: %s",
+                           uid, loaded.get("error"))
     result = await asyncio.to_thread(
         elf_backend.disassemble, uid, req.address, req.length, req.max_instructions
     )
     if not result["success"]:
+        logger.warning("Zone disasm failed: uid=%r addr=0x%x err=%s loaded=%s",
+                       uid, req.address, result.get("error"), elf_backend.loaded_uids())
         raise HTTPException(status_code=400, detail=result.get("error", "Disasm failed"))
     return result
 

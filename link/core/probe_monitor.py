@@ -45,7 +45,8 @@ class ProbeMonitor:
 
         self._thread = threading.Thread(target=self._poll_loop, daemon=True, name="probe-monitor")
         self._thread.start()
-        logger.info("Probe monitor started (interval=%.1fs)", self._interval)
+        logger.info("Probe monitor started (interval=%.1fs, health=dp-idr/retry, backend=%s)",
+                    self._interval, id(backend))
 
     def stop(self):
         """停止监控"""
