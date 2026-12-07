@@ -41,6 +41,10 @@ class ProbeContext:
     # 附加状态（最近一次复位原因/时间等）
     meta: dict = field(default_factory=dict)
     cleanups: list[Callable[[], None]] = field(default_factory=list)
+    # 目标被哪些子系统“有意暂停”了（zone / rtt / monitor）。
+    # RTT 轮询线程只把“没有 halt owner”的暂停当成硬件复位后的 reset-catch 并自动
+    # resume；集合非空说明暂停是用户操作的结果，不能被自动恢复。
+    halt_owners: set[str] = field(default_factory=set)
 
     def snapshot(self) -> dict:
         return {
@@ -98,6 +102,8 @@ class ProbeRegistry:
             ctx.connected_at = time.time()
             ctx.generation += 1
             ctx.meta.pop("last_reset", None)
+            # 新的一段固件运行周期：上一轮的任何“有意暂停”都已失效
+            ctx.halt_owners.clear()
             return ctx
 
     def mark_error(self, uid: str, error: Optional[str]) -> ProbeContext:
@@ -106,6 +112,38 @@ class ProbeRegistry:
             ctx.state = "error"
             ctx.error = error
             return ctx
+
+    # ── 暂停归属 ────────────────────────────────────────────
+
+    def acquire_halt(self, uid: str, owner: str) -> None:
+        """登记“owner 子系统有意让目标保持暂停”。
+
+        取代原先 rtt_backend 里的 ``set_user_halted`` 布尔旁路：Zone/Monitor/RTT
+        的用户暂停统一记在这里，RTT 轮询线程据此跳过自动 resume，不再需要各模块
+        反向读写 RTT 会话的内部字段。
+        """
+        with self._lock:
+            ctx = self._contexts.get(uid)
+            if ctx is not None:
+                ctx.halt_owners.add(owner)
+
+    def clear_halt(self, uid: str) -> None:
+        """目标已被显式恢复运行：清除全部暂停归属。
+
+        恢复动作（Zone/CLI continue、RTT/Monitor run、RTT 启动结束时的 resume）
+        直接改变了硬件状态，此前任何 owner 的暂停主张都已不成立，必须一起清掉，
+        否则残留的 owner 会让轮询线程从此不敢自动恢复暂停目标。
+        """
+        with self._lock:
+            ctx = self._contexts.get(uid)
+            if ctx is not None:
+                ctx.halt_owners.clear()
+
+    def halted_by(self, uid: str) -> set[str]:
+        """返回当前声明暂停的 owner 集合（无上下文返回空集合）。"""
+        with self._lock:
+            ctx = self._contexts.get(uid)
+            return set(ctx.halt_owners) if ctx is not None else set()
 
     def add_cleanup(self, uid: str, fn: Callable[[], None]) -> None:
         """登记子系统清理钩子（teardown 时执行，异常不影响其它钩子）。"""
@@ -173,10 +211,12 @@ class ProbeRegistry:
 
     def snapshot(self, uid: str) -> Optional[dict]:
         """探针状态快照（供 /probes/{uid}/state 与前端对账）。"""
-        ctx = self.get(uid)
-        if ctx is None:
-            return None
-        data = ctx.snapshot()
+        with self._lock:
+            ctx = self._contexts.get(uid)
+            if ctx is None:
+                return None
+            data = ctx.snapshot()
+            data["halt_owners"] = sorted(ctx.halt_owners)
         data["rtt"] = self._rtt_status(uid)
         data["monitor"] = self._monitor_status(uid)
         data["activity"] = self._activity(uid)

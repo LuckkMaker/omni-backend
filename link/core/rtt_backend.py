@@ -16,6 +16,7 @@ from typing import Optional
 
 from core.pyocd_backend import backend
 from core.events import event_manager
+from core.probe_registry import probe_registry
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +289,7 @@ class _RttSession:
     """
 
     __slots__ = ("uid", "cb", "lock", "running", "stop", "thread",
-                 "up_channel", "down_channel", "user_halted", "expect_reset",
+                 "up_channel", "down_channel", "expect_reset",
                  "cb_address")
 
     def __init__(self, uid: str, cb, up_channel: int, down_channel: int):
@@ -301,7 +302,6 @@ class _RttSession:
         self.thread: Optional[threading.Thread] = None
         self.up_channel = up_channel
         self.down_channel = down_channel
-        self.user_halted = False
         # RTT 页面自己的 "Reset"（reset_target）会在复位后继续复用本会话；
         # 置位后轮询线程忽略这一次 S_RESET_ST，不把会话停掉。
         self.expect_reset = False
@@ -862,6 +862,9 @@ class RTTBackend:
                 target.resume()
             except Exception:
                 pass
+            # resume 后目标已不在用户暂停态，清掉历史 halt 归属，
+            # 避免残留 owner 让新会话之后不敢自动恢复暂停目标。
+            probe_registry.clear_halt(uid)
 
             # 清掉本次启动过程中（如控制块未找到时的复位重试）留下的
             # DHCSR.S_RESET_ST 与已记录的复位事件，避免轮询线程首次检查
@@ -1200,8 +1203,8 @@ class RTTBackend:
         注意：本方法在轮询线程内执行，stop() 不会 join 自身线程，安全。
         """
         uid = session.uid
-        if session.user_halted:
-            return  # 用户主动暂停，不自动恢复
+        if probe_registry.halted_by(uid):
+            return  # 目标由 Zone/Monitor/RTT 用户主动暂停，不自动恢复
         if session.stop.is_set() or self._sessions.get(uid) is not session:
             return
 
@@ -1270,18 +1273,6 @@ class RTTBackend:
         finally:
             op_lock.release()
 
-    def set_user_halted(self, uid: str, halted: bool) -> None:
-        """标记目标是否由用户主动暂停（供 Zone/CLI 的 halt/run/reset 调用）。
-
-        RTT 轮询线程的自动恢复逻辑只认这个标志。若 Zone 的 `debug halt` 不设置它，
-        轮询线程会把用户暂停当成“硬件复位导致的暂停”而自动 resume，表现为
-        halt 之后目标又跑起来、寄存器读取偶发失败。
-        """
-        with self._global_lock:
-            session = self._sessions.get(uid)
-            if session is not None:
-                session.user_halted = bool(halted)
-
     # ── 目标设备控制（Run/Halt/Reset）─────────────────────────
     # 直接操作 session.target，不影响轮询线程。
     # Run/Halt/Reset 是毫秒级操作，轮询线程的读取有错误恢复机制，
@@ -1290,17 +1281,14 @@ class RTTBackend:
     def run_target(self, uid: str) -> dict:
         """运行目标内核（resume）
 
-        清除用户暂停标志，允许轮询线程的自动恢复机制正常工作。
+        清除暂停归属，允许轮询线程的自动恢复机制正常工作。
         """
         session = backend._get_session(uid)
         if not session:
             return {"success": False, "error": "探针未连接"}
         try:
             session.target.resume()
-            with self._global_lock:
-                rtt_session = self._sessions.get(uid)
-                if rtt_session is not None:
-                    rtt_session.user_halted = False
+            probe_registry.clear_halt(uid)
             event_manager.log("info", "RTT: 目标内核已运行 (run)")
             return {"success": True, "state": "running"}
         except Exception as e:
@@ -1310,17 +1298,14 @@ class RTTBackend:
     def halt_target(self, uid: str) -> dict:
         """暂停目标内核（halt）
 
-        设置用户暂停标志，防止轮询线程自动恢复内核。
+        登记 RTT 暂停归属，防止轮询线程自动恢复内核。
         """
         session = backend._get_session(uid)
         if not session:
             return {"success": False, "error": "探针未连接"}
         try:
             session.target.halt()
-            with self._global_lock:
-                rtt_session = self._sessions.get(uid)
-                if rtt_session is not None:
-                    rtt_session.user_halted = True
+            probe_registry.acquire_halt(uid, "rtt")
             event_manager.log("info", "RTT: 目标内核已暂停 (halt)")
             return {"success": True, "state": "halted"}
         except Exception as e:
@@ -1405,15 +1390,9 @@ class RTTBackend:
                     session.target.resume()
                 except Exception:
                     pass
-                with self._global_lock:
-                    rtt_session = self._sessions.get(uid)
-                    if rtt_session is not None:
-                        rtt_session.user_halted = False
+                probe_registry.clear_halt(uid)
             else:
-                with self._global_lock:
-                    rtt_session = self._sessions.get(uid)
-                    if rtt_session is not None:
-                        rtt_session.user_halted = True
+                probe_registry.acquire_halt(uid, "rtt")
 
             # 注意：这里不主动读 DHCSR 清 S_RESET_ST。轮询线程下一次检查读到
             # 该标志时会消费 expect_reset 并跳过停止会话（读 DHCSR 本身即清标志），

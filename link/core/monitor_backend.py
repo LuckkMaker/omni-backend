@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 from core.pyocd_backend import backend
 from core.events import event_manager
+from core.probe_registry import probe_registry
 from core.session_recorder import SessionRecorder
 
 # 采样落盘目录（用户主目录下，跨重启持久化；历史无上限，全览/CSV 从磁盘读）
@@ -417,6 +418,7 @@ class MonitorBackend:
             return {"success": False, "error": "探针未连接"}
         try:
             session.target.resume()
+            probe_registry.clear_halt(uid)
             event_manager.log("info", f"Monitor: 目标内核已运行 (run)")
             return {"success": True, "state": "running"}
         except Exception as e:
@@ -430,6 +432,7 @@ class MonitorBackend:
             return {"success": False, "error": "探针未连接"}
         try:
             session.target.halt()
+            probe_registry.acquire_halt(uid, "monitor")
             event_manager.log("info", f"Monitor: 目标内核已暂停 (halt)")
             return {"success": True, "state": "halted"}
         except Exception as e:
@@ -449,10 +452,12 @@ class MonitorBackend:
             if run:
                 session.target.reset(reset_type=None)
                 session.target.resume()
+                probe_registry.clear_halt(uid)
             else:
                 # reset() 在部分目标上会复位后自动运行；--no-run 必须显式 halt，
                 # 否则状态与返回值（halted）不一致。
                 session.target.reset_and_halt()
+                probe_registry.acquire_halt(uid, "monitor")
             event_manager.log("info",
                               f"Monitor: 目标已复位 (reset, run={run})")
             state = "running" if run else "halted"
