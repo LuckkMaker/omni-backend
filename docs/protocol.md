@@ -86,6 +86,22 @@ CLI 不订阅 WebSocket（零第三方依赖），所有流式数据都用"后�
 - 端口可连但 HTTP 超时 → "后端僵死/被硬件操作阻塞"，引导 `omni backend stop`。
 - 端口无监听 → 引导 `omni backend start` 或 `--managed`（仅一次性命令可用）。
 
+### 5.1 探针被占用（409）
+
+`POST /api/probes/{uid}/connect` 发现探针被占用时返回 409，响应体在 `detail`
+（字符串，仍可直接展示）之外附带结构化字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `code` | `probe_busy`（另一个 OMNI 后端占用）/ `probe_external_busy`（Keil/Ozone/J-Link 等外部工具） |
+| `owner` | `{pid, port, version, responsive, busy, activity}`，仅 `probe_busy` 时存在 |
+| `takeover_available` | 是否可通过 `takeover: true` 强制接管；外部工具为 `false` |
+
+- 占用者空闲（`busy=false`）→ 后端自动断开并重连，客户端无需处理。
+- 占用者正在操作（`busy=true`）或已僵死（`responsive=false`）→ 客户端确认后
+  带 `{"takeover": true}` 重试；后端会断开对端，僵死进程则终止其进程树。
+- `GET /api/probes/states` 的每项附带 `busy` / `activity`，供占用判定使用。
+
 ## 6. 版本与发布
 
 - 每个服务独立打 tag：`link-v0.3.2`、`bus-v0.1.1`；同一仓库一套 CI。
