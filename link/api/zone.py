@@ -345,6 +345,7 @@ async def zone_reset(uid: str, req: ResetRequest = ResetRequest()):
       - break_symbol: 复位后运行，直到停在入口符号（main → __main → Reset_Handler）
     """
     from core.monitor_backend import monitor_backend
+    from core.probe_registry import probe_registry
     mode = req.mode
 
     _softbp_suppress(uid)
@@ -363,6 +364,7 @@ async def zone_reset(uid: str, req: ResetRequest = ResetRequest()):
                 with monitor_backend.pause_during(uid):
                     result = await asyncio.to_thread(commander_backend.execute, uid, "reset halt")
                 _raise_if_failed(result, "复位失败")
+                probe_registry.reset(uid, "zone")
                 _mark_target_halted(uid, True)
                 return {"success": True, "mode": mode, "symbol": None, "address": None}
 
@@ -377,6 +379,7 @@ async def zone_reset(uid: str, req: ResetRequest = ResetRequest()):
                 # run：复位后继续运行
                 result = await asyncio.to_thread(commander_backend.execute, uid, "reset")
             _raise_if_failed(result, "复位失败")
+            probe_registry.reset(uid, "zone")
 
             # 复位会经 reset-catch（VECTOR_CATCH）清除目标上已武装的全部断点并禁用 FPB
             # （见 pyocd BreakpointManager._pre/_post_reset_catch_handler）。复位后需

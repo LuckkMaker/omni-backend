@@ -4,9 +4,11 @@ import asyncio
 import threading
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from core.pyocd_backend import backend, ProbeState
 from core.events import event_manager
+from core import backend_peers
 from core import database, pack_manager
 
 router = APIRouter()
@@ -45,6 +47,60 @@ class ConnectRequest(BaseModel):
     jlink_device: str | None = None
     # 临时挂载的 CMSIS-Pack 路径（可选，可重复，pyOCD --pack 语义）
     pack: list[str] | None = None
+    # 用户确认后强制接管：即使占用探针的后端正在操作（或已僵死），也断开/终止它
+    takeover: bool = False
+
+
+# 底层异常里表示"探针被占用"的特征（J-Link / CMSIS-DAP / libusb 各有措辞）
+_PROBE_BUSY_HINTS = (
+    "already open", "already in use", "is in use", "device busy", "resource busy",
+    "unable to open device", "timed out attempting to open", "cannot open", "占用",
+)
+
+
+def _looks_like_probe_busy(message: str | None) -> bool:
+    text = (message or "").lower()
+    return any(hint in text for hint in _PROBE_BUSY_HINTS)
+
+
+def _owner_label(owner: backend_peers.ProbeOwner) -> str:
+    peer = owner.peer
+    parts = [f"pid={peer.pid}", f"端口={peer.port}"]
+    if owner.activity:
+        parts.append(owner.activity)
+    return "，".join(parts)
+
+
+def _owner_payload(owner: backend_peers.ProbeOwner) -> dict:
+    peer = owner.peer
+    return {
+        "pid": peer.pid,
+        "port": peer.port,
+        "version": peer.version,
+        "responsive": peer.responsive,
+        "busy": owner.busy,
+        "activity": owner.activity,
+    }
+
+
+def _busy_response(message: str, *, code: str,
+                   owner: dict | None = None,
+                   takeover_available: bool) -> JSONResponse:
+    """探针被占用时返回 409。
+
+    ``detail`` 保持字符串（CLI 按“detail 直接展示给用户”的约定处理），
+    结构化的 ``code`` / ``owner`` / ``takeover_available`` 放在同一层，
+    GUI 用它决定是否弹出接管确认。
+    """
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": message,
+            "code": code,
+            "owner": owner,
+            "takeover_available": takeover_available,
+        },
+    )
 
 
 async def _ensure_packs(pack_paths: list[str] | None) -> None:
@@ -89,14 +145,23 @@ async def list_probes(refresh: bool = False):
 
 @router.get("/states")
 async def get_probe_states(refresh: bool = False):
-    """获取所有探针状态（轻量级，仅返回 uid + state，默认读快照）"""
+    """获取所有探针状态（轻量级，默认读快照）
+
+    除 ``uid`` / ``state`` 外附带 ``busy`` / ``activity``：其他 OMNI 后端
+    （如 CLI）据此判断接管该探针是否安全（空闲可自动断开，操作中需用户确认）。
+    """
     if refresh:
         probes = await asyncio.to_thread(backend.get_probe_states)
     else:
         probes = backend.get_cached_probe_states()
     return {
         "probes": [
-            {"uid": p["uid"], "state": p["state"]}
+            {
+                "uid": p["uid"],
+                "state": p["state"],
+                "busy": bool(p.get("busy")),
+                "activity": p.get("activity"),
+            }
             for p in probes
         ]
     }
@@ -116,6 +181,7 @@ async def connect_probe(uid: str, req: ConnectRequest | None = None):
     force = req.force if req else False
     jlink_device = req.jlink_device if req else None
     pack_paths = req.pack if req else None
+    takeover = req.takeover if req else False
 
     # 允许复用此前通过 /target 设置过的默认型号
     if not target:
@@ -148,34 +214,105 @@ async def connect_probe(uid: str, req: ConnectRequest | None = None):
             pass
     # 连接涉及 J-Link open / 目标复位等同步阻塞调用（可耗时数秒甚至卡死），
     # 放线程池执行，避免堵死事件循环导致 /api/system/shutdown 等端点无响应。
-    try:
-        success = await asyncio.wait_for(
-            asyncio.to_thread(
-                backend.connect, uid,
-                target=target, interface=interface, speed=speed,
-                connect_mode=connect_mode, force=force, device=jlink_device,
-                packs=pack_paths,
-            ),
-            timeout=CONNECT_HTTP_TIMEOUT,
-        )
-    except asyncio.TimeoutError:
-        msg = (f"连接超时（{int(CONNECT_HTTP_TIMEOUT)} 秒）。目标可能未上电/未复位，"
-               "或探针被其他调试工具占用。本次连接尝试已标记失效，请检查接线后重试；"
-               "若后端仍无响应，执行 `omni backend stop` 后重启。")
-        await asyncio.to_thread(backend.abort_connect, uid, msg)
-        raise HTTPException(status_code=504, detail=msg)
+    async def _attempt() -> bool:
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(
+                    backend.connect, uid,
+                    target=target, interface=interface, speed=speed,
+                    connect_mode=connect_mode, force=force, device=jlink_device,
+                    packs=pack_paths,
+                ),
+                timeout=CONNECT_HTTP_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            msg = (f"连接超时（{int(CONNECT_HTTP_TIMEOUT)} 秒）。目标可能未上电/未复位，"
+                   "或探针被其他调试工具占用。本次连接尝试已标记失效，请检查接线后重试；"
+                   "若后端仍无响应，执行 `omni backend stop` 后重启。")
+            await asyncio.to_thread(backend.abort_connect, uid, msg)
+            raise HTTPException(status_code=504, detail=msg)
+
+    success = await _attempt()
+    takeover_info: dict | None = None
 
     if not success:
-        # 获取后端存储的具体错误信息，避免丢失诊断细节
         error_detail = backend.get_session_error(uid) or "Connection failed"
-        raise HTTPException(status_code=500, detail=error_detail)
+        # 探针打不开时，先确认是不是另一个 OMNI 后端（GUI/CLI）还持有它。
+        owner = await asyncio.to_thread(backend_peers.find_probe_owner, uid)
+
+        if owner is None:
+            # 没有可接管的 OMNI 后端：多半是 Keil/Ozone/J-Link 等外部工具，
+            # 跨进程 USB 句柄无法安全夺取，只能给出明确提示。
+            if _looks_like_probe_busy(error_detail):
+                return _busy_response(
+                    (f"探针正被其他调试工具占用（如 Keil、Ozone、J-Link 等）："
+                     f"{error_detail}。请关闭占用探针的程序后重试。"),
+                    code="probe_external_busy",
+                    takeover_available=False,
+                )
+            raise HTTPException(status_code=500, detail=error_detail)
+
+        takeover_info = _owner_payload(owner)
+
+        # 对端正在操作（flash/RTT/commander）或后端已僵死：强制接管会中断它，
+        # 必须先由用户确认，避免误伤正在进行的烧录/调试。
+        if not takeover and (owner.busy or not owner.peer.responsive):
+            return _busy_response(
+                (f"探针正被另一个 OMNI 后端占用（{_owner_label(owner)}）。"
+                 "强制接管会中断它正在进行的操作。"),
+                code="probe_busy",
+                owner=takeover_info,
+                takeover_available=True,
+            )
+
+        if owner.peer.responsive:
+            event_manager.log(
+                "warning",
+                f"接管探针 {uid}：断开原持有后端（{_owner_label(owner)}）",
+            )
+            released = await asyncio.to_thread(backend_peers.disconnect_probe, owner.peer, uid)
+            if not released:
+                return _busy_response(
+                    (f"无法断开占用探针的后端（{_owner_label(owner)}）。"
+                     "请手动执行 `omni backend stop` 后重试。"),
+                    code="probe_busy",
+                    owner=takeover_info,
+                    takeover_available=True,
+                )
+        else:
+            event_manager.log(
+                "warning",
+                f"接管探针 {uid}：终止无响应的后端进程（{_owner_label(owner)}）",
+            )
+            killed = await asyncio.to_thread(backend_peers.terminate_peer, owner.peer)
+            if not killed:
+                return _busy_response(
+                    (f"占用探针的后端已无响应且无法终止（{_owner_label(owner)}）。"
+                     "请用任务管理器结束后重试。"),
+                    code="probe_busy",
+                    owner=takeover_info,
+                    takeover_available=True,
+                )
+            await asyncio.sleep(0.3)
+
+        # 接管后重试一次；仍失败则把两个阶段的错误都带上，便于排查。
+        success = await _attempt()
+        if not success:
+            error_detail = backend.get_session_error(uid) or error_detail
+            raise HTTPException(
+                status_code=500,
+                detail=f"已接管探针但仍无法连接：{error_detail}",
+            )
 
     target = backend.get_target_info(uid)
-    return {
+    payload = {
         "connected": True,
         "uid": uid,
         "target": target.to_dict() if target else None,
     }
+    if takeover_info is not None:
+        payload["takeover"] = takeover_info
+    return payload
 
 
 @router.post("/{uid}/disconnect")
@@ -246,6 +383,22 @@ async def get_probe_status(uid: str):
         "state": state.value,
         "target": target.to_dict() if target else None,
     }
+
+
+@router.get("/{uid}/state")
+async def get_probe_state(uid: str):
+    """获取探针的完整生命周期快照（连接状态 + 固件代际 + RTT/Monitor 状态）。
+
+    前端在挂载/WS 重连/探针重连时用它和后端对账，避免只依赖事件导致
+    UI 状态与后端漂移（漏一条 rtt.stopped 就会一直显示"运行中"）。
+    """
+    from core.probe_registry import probe_registry
+    snap = probe_registry.snapshot(uid)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="Probe context not found")
+    # 连接状态以 pyocd_backend 为准（registry 的 state 可能与底层迁移存在毫秒级窗口）
+    snap["connected"] = backend.get_state(uid) == ProbeState.CONNECTED
+    return snap
 
 
 _jlink_devices_cache: list[dict] | None = None

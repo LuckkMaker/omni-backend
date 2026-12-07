@@ -5,6 +5,7 @@
 
 import asyncio
 import json
+import threading
 from datetime import datetime
 from typing import Any
 from fastapi import WebSocket, WebSocketDisconnect
@@ -35,6 +36,25 @@ class EventManager:
     def __init__(self):
         self._connections: list[WebSocket] = []
         self._loop: asyncio.AbstractEventLoop | None = None
+        # 进程内订阅者（event -> handlers）。用于"设备状态变化"这类后端内部
+        # 事件：模块间不再互相轮询/互相调用，而是订阅同一个事件源。
+        self._subscribers: dict[str, list] = {}
+        self._sub_lock = threading.Lock()
+
+    def subscribe(self, event: str, handler):
+        """注册进程内事件订阅（handler(data: dict)），在 emit 的调用线程同步执行。
+
+        订阅者回调必须足够短：长耗时操作请自行丢到后台线程，避免拖慢事件源
+        （例如复位请求的 HTTP 响应）。
+        """
+        with self._sub_lock:
+            self._subscribers.setdefault(event, []).append(handler)
+
+    def unsubscribe(self, event: str, handler):
+        with self._sub_lock:
+            handlers = self._subscribers.get(event)
+            if handlers and handler in handlers:
+                handlers.remove(handler)
 
     async def handle_websocket(self, websocket: WebSocket):
         """处理 WebSocket 连接"""
@@ -84,7 +104,16 @@ class EventManager:
         self._loop = loop
 
     def emit(self, event: str, data: dict[str, Any]):
-        """同步接口：向所有连接推送事件（从非 async 上下文调用）"""
+        """同步接口：通知进程内订阅者并向所有 WS 连接推送事件。"""
+        # 先分发给进程内订阅者（即使没有前端连接也要生效，CLI 场景依赖它）
+        with self._sub_lock:
+            handlers = list(self._subscribers.get(event, ()))
+        for handler in handlers:
+            try:
+                handler(data)
+            except Exception:
+                pass
+
         if not self._connections:
             return
         message = json.dumps({"event": event, "data": data})

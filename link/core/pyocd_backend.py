@@ -15,6 +15,7 @@ from enum import Enum
 
 from core.interface import BackendInterface, ProbeInfo, TargetInfo, FlashResult, FlashRegionInfo, SectorInfo, RamRegionInfo
 from core.events import event_manager
+from core.probe_registry import probe_registry
 
 logger = logging.getLogger(__name__)
 
@@ -96,11 +97,9 @@ class PyOCDBackend(BackendInterface):
         # 不再逐请求做 USB 枚举（实机报告 P1-2：后端无响应时状态接口也一起阻塞）。
         self._states_snapshot: list[dict] | None = None
         self._states_at: float = 0.0
-        # 调试/刷新协调锁（per-UID）：用户调试操作（halt/step/continue/reset）持有
-        # （阻塞获取），周期刷新（read_memory_direct 等）try-acquire，获取不到直接跳过，
-        # 保证调试操作不被周期性刷新并发访问 pyOCD target 影响。
-        self._op_locks: dict[str, threading.Lock] = {}
-        self._op_locks_guard = threading.Lock()
+        # 调试/刷新协调锁（per-UID）由 ProbeContext 持有（见 get_op_lock）：
+        # 用户调试操作阻塞获取，周期刷新 try-acquire，保证并发访问 pyOCD target 安全。
+
         # 正在进行的连接尝试（uid -> 开始时间 monotonic）。连接是原生阻塞调用，
         # 超时后线程无法取消；用它阻止用户连续重试时叠加更多卡死的线程。
         self._connect_inflight: dict[str, float] = {}
@@ -224,19 +223,58 @@ class PyOCDBackend(BackendInterface):
         return states
 
     def _build_probe_states(self, probes: list[ProbeInfo]) -> list[dict]:
-        """由已枚举到的探针列表拼装状态（不触碰硬件）。"""
-        result = []
+        """由已枚举到的探针列表拼装状态（不触碰硬件）。
+
+        额外附带 ``busy`` / ``activity``：供其他 OMNI 后端在接管探针前判断
+        「空闲占用（可直接断开）」还是「正在操作（需用户确认）」。活动检测放在
+        锁外执行，避免 RTT/Monitor 的查询拖慢状态快照。
+        """
+        entries = []
         with self._lock:
             for p in probes:
                 session = self._sessions.get(p.uid)
                 state = session.state.value if session else ProbeState.DISCONNECTED.value
                 target = session.target_info if session else None
-                result.append({
-                    **p.__dict__,
-                    "state": state,
-                    "target": target.to_dict() if target else None,
-                })
+                entries.append((p, state, target))
+
+        result = []
+        for p, state, target in entries:
+            activity = self._probe_activity(p.uid) if state == ProbeState.CONNECTED.value else None
+            result.append({
+                **p.__dict__,
+                "state": state,
+                "target": target.to_dict() if target else None,
+                "busy": activity is not None,
+                "activity": activity,
+            })
         return result
+
+    def _probe_activity(self, probe_uid: str) -> str | None:
+        """返回该探针正在进行的操作描述；空闲返回 None。
+
+        判定顺序：调试协调锁（flash / commander / 寄存器读取等）→ RTT 会话 →
+        Monitor 采样。RTT 轮询用非阻塞方式拿锁，轮询间隙锁是空闲的，所以必须
+        单独看它是否处于运行态。
+        """
+        lock = self.get_op_lock(probe_uid)
+        if not lock.acquire(blocking=False):
+            return "调试/Flash 操作进行中"
+        lock.release()
+        try:
+            from core.rtt_backend import rtt_backend
+
+            if rtt_backend.is_running(probe_uid):
+                return "RTT 会话进行中"
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from core.monitor_backend import monitor_backend
+
+            if monitor_backend.is_running(probe_uid):
+                return "变量监控进行中"
+        except Exception:  # noqa: BLE001
+            pass
+        return None
 
     def get_cached_probe_states(self) -> list[dict]:
         """返回最近一次快照（由监控线程每 2s 刷新）。
@@ -520,17 +558,35 @@ class PyOCDBackend(BackendInterface):
                 self._set_session_state(
                     session_info, ProbeState.ERROR, "connect rejected: previous attempt running")
                 session_info.error = msg
+                probe_registry.mark_error(probe_uid, msg)
                 logger.warning("Connect to %s rejected: previous attempt still running", probe_uid)
                 return False
             self._connect_inflight[probe_uid] = now
+
+        # 连接开始即建立/复用该探针的生命周期上下文：连接失败时保留 error 态供 UI
+        # 展示，成功后由 mark_connected 推进到 connected 并递增固件代际号。
+        probe_registry.begin_connect(probe_uid, {
+            "target": target, "interface": interface, "speed": speed,
+            "connect_mode": connect_mode,
+        })
+        ok = False
         try:
-            return self._connect_impl(probe_uid, target=target, interface=interface,
-                                      speed=speed, connect_mode=connect_mode,
-                                      force=force, device=device, packs=packs)
+            ok = self._connect_impl(probe_uid, target=target, interface=interface,
+                                    speed=speed, connect_mode=connect_mode,
+                                    force=force, device=device, packs=packs)
         finally:
             with self._lock:
                 if self._connect_inflight.get(probe_uid) == now:
                     self._connect_inflight.pop(probe_uid, None)
+                session_info = self._sessions.get(probe_uid)
+            if ok and session_info is not None:
+                info = session_info.target_info
+                probe_registry.mark_connected(
+                    probe_uid, info.to_dict() if info is not None else None)
+            elif not ok:
+                probe_registry.mark_error(
+                    probe_uid, getattr(session_info, "error", None) if session_info else None)
+        return ok
 
     def _connect_impl(self, probe_uid: str, target: str | None = None,
                       interface: str = "swd", speed: int | None = None,
@@ -583,7 +639,22 @@ class PyOCDBackend(BackendInterface):
         with self._lock:
             existing = self._sessions.get(probe_uid)
             if existing and existing.state == ProbeState.CONNECTED:
-                if not force or existing.connect_mode == requested_mode:
+                # 只认"底层 session 仍处于打开状态"。目标板掉电/复位、探针被拔出后，
+                # pyOCD 的 session 可能已被底层关闭，但我们自己记的 state 仍是
+                # CONNECTED。旧实现在这里直接返回 True，导致界面显示已连接、实际
+                # 每次操作都失败，随后的重试又撞上 already open。
+                session_usable = False
+                if existing.session is not None:
+                    try:
+                        session_usable = bool(existing.session.is_open)
+                    except Exception:
+                        session_usable = False
+                if not session_usable:
+                    logger.info(
+                        "Connect: existing session for %s is stale (is_open=False), reconnecting",
+                        probe_uid,
+                    )
+                elif not force or existing.connect_mode == requested_mode:
                     logger.info(
                         "Connect reused: uid=%s already connected (mode=%s, force=%s)",
                         probe_uid, existing.connect_mode, force,
@@ -608,18 +679,11 @@ class PyOCDBackend(BackendInterface):
         # 即使旧会话的 session 字段为 None（_do_connect 中已关闭），
         # 也要清理可能残留的旧 session 对象。
         if old_session is not None:
-            try:
-                # 强制重连时关闭旧会话：恢复目标运行（resume_on_disconnect=True）。
-                # 若保持 halted 断开，芯片会停在暂停/低功耗状态，后续重连常需手动复位才能恢复。
-                old_session.options.set('resume_on_disconnect', True)
-                # 清除旧会话在目标上的硬件断点（FPB），避免残留影响重连后的调试
-                self._clear_hw_breakpoints(old_session)
-                old_session.close()
-                event_manager.log("info", f"Closed stale session for {probe_uid} before reconnect")
-            except Exception:
-                pass
-            finally:
-                self._notify_session_closed(probe_uid)
+            # 强制重连时关闭旧会话：恢复目标运行（resume_on_disconnect=True）。
+            # 若保持 halted 断开，芯片会停在暂停/低功耗状态，后续重连常需手动复位才能恢复。
+            # 加超时：close() 可能卡在原生 USB/DLL 调用里，不能把整个连接请求无限拖住。
+            self._close_session_sync(probe_uid, old_session, timeout=5.0)
+            event_manager.log("info", f"Closed stale session for {probe_uid} before reconnect")
 
         event_manager.log("info", f"Connecting to probe {probe_uid}...")
 
@@ -916,6 +980,12 @@ class PyOCDBackend(BackendInterface):
             # 会话已移除，旧快照过期，强制下次查询重建
             if session_info is not None:
                 self._states_snapshot = None
+
+        # 统一生命周期收口：标记断开 → 停 RTT/采样等子系统 → 移除探针上下文。
+        # 先于底层 close 执行是安全的：轮询线程看到 is_connected=False 会自行退出，
+        # 且能保证"断开即清理"，不依赖各模块各自监听 probe.disconnected。
+        probe_registry.teardown(probe_uid, "disconnect")
+
         if session_info is not None:
             # 记录被断开的会话状态：帮助区分"用户主动断开"与"监控误判拔出"
             logger.info("Disconnect requested: uid=%s state=%s has_session=%s backend=%s",
@@ -969,6 +1039,46 @@ class PyOCDBackend(BackendInterface):
                 handler(uid)
             except Exception:
                 pass  # 单个回调失败不影响其余
+
+    def _close_session_sync(self, uid: str, session, timeout: float = 5.0) -> bool:
+        """在当前线程同步关闭旧会话，最多等待 ``timeout`` 秒。
+
+        ``session.close()`` 会走原生 USB / J-Link DLL 调用，探针异常时可能永久
+        阻塞；这里放到临时线程里执行，超时就让调用方继续尝试重连（旧实现同样
+        无法取消，只会把 HTTP 请求一起拖死）。
+        """
+        if session is None:
+            return True
+
+        done = threading.Event()
+        state: dict = {"error": None}
+
+        def _run():
+            try:
+                try:
+                    session.options.set('resume_on_disconnect', True)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._clear_hw_breakpoints(session)
+                session.close()
+            except Exception as exc:  # noqa: BLE001
+                state["error"] = exc
+            finally:
+                done.set()
+
+        thread = threading.Thread(target=_run, daemon=True, name=f"close-{uid[:8]}")
+        thread.start()
+        finished = done.wait(timeout)
+        if not finished:
+            event_manager.log(
+                "warning",
+                f"旧会话关闭超时（{timeout:.0f}s），继续尝试重连：{uid}",
+            )
+        elif state["error"] is not None:
+            logger.warning("Close stale session %s failed: %s", uid, state["error"])
+        # 无论是否超时都通知各模块作废旧会话状态（继续持有已关闭的 session 更危险）
+        self._notify_session_closed(uid)
+        return bool(finished)
 
     def _close_session(self, uid, session, close_event=None):
         """后台关闭 pyOCD session，避免 blocking 前端"""
@@ -1085,6 +1195,7 @@ class PyOCDBackend(BackendInterface):
                 self._sessions[probe_uid] = session_info
             self._set_session_state(session_info, ProbeState.ERROR, "abort_connect")
             session_info.error = error
+        probe_registry.mark_error(probe_uid, error)
         event_manager.log("error", f"Connect aborted: {error}")
         event_manager.emit("probe.disconnected", {"uid": probe_uid, "reason": "timeout"})
 
@@ -1307,6 +1418,9 @@ class PyOCDBackend(BackendInterface):
 
         self.disconnect(probe_uid)
         self._pending_target = part_number
+        # set_target 直接重开会话（不走 connect()），这里同样接入探针生命周期上下文，
+        # 否则 disconnect 已把上下文移除，新会话会没有 /state 快照、op_lock 也会退化。
+        probe_registry.begin_connect(probe_uid, {"target": part_number})
 
         from pyocd.core.helpers import ConnectHelper
 
@@ -1338,10 +1452,12 @@ class PyOCDBackend(BackendInterface):
                 # 会话状态变化，旧快照过期
                 self._states_snapshot = None
 
+            info = session_info.target_info.to_dict() if session_info.target_info else None
+            probe_registry.mark_connected(probe_uid, info)
             event_manager.log("info", f"Target set to {part_number}")
             event_manager.emit("probe.connected", {
                 "uid": probe_uid,
-                "target": session_info.target_info.to_dict() if session_info.target_info else None,
+                "target": info,
             })
             return True
         except Exception as e:
@@ -1353,6 +1469,7 @@ class PyOCDBackend(BackendInterface):
                     state=ProbeState.ERROR,
                     error=str(e),
                 )
+            probe_registry.mark_error(probe_uid, str(e))
             return False
 
     # ── Flash 操作 ──────────────────────────────────────────────
@@ -2538,6 +2655,9 @@ class PyOCDBackend(BackendInterface):
                 session.target.halt()
 
             event_manager.log("info", f"Reset done")
+            # 广播设备复位：RTT/Monitor 等订阅者立即作废旧会话（代际号 +1），
+            # 不再依赖轮询 DHCSR 去"发现"复位。
+            probe_registry.reset(probe_uid, "debug")
             return True
         except Exception as e:
             event_manager.log("error", f"Reset failed: {e}")
@@ -2553,18 +2673,19 @@ class PyOCDBackend(BackendInterface):
         return bytes(session.target.read_memory_block8(address, size))
 
     def get_op_lock(self, probe_uid: str) -> threading.Lock:
-        """获取该探针的调试/刷新协调锁（per-UID，惰性创建）。
+        """获取该探针的调试/刷新协调锁（per-UID，挂在 ProbeContext 上）。
 
         用户调试操作（halt/step/continue/reset 等，经 commander_backend）持有该锁
         （阻塞获取）；周期刷新（read_memory_direct / 外设寄存器读取）try-acquire，
         获取不到直接跳过，保证调试操作不被周期性刷新并发访问 pyOCD target 影响。
+
+        锁实例由 probe_registry 统一持有：连接/断开不再另建一份锁，避免"同一个
+        探针两把锁"导致互斥失效（断开清理与残留操作并发时尤易触发）。
+        上下文已清理（断开后残留的轮询线程）时返回一次性锁，避免把已删除的
+        探针条目重新创建出来。
         """
-        with self._op_locks_guard:
-            lock = self._op_locks.get(probe_uid)
-            if lock is None:
-                lock = threading.Lock()
-                self._op_locks[probe_uid] = lock
-            return lock
+        ctx = probe_registry.get(probe_uid)
+        return ctx.op_lock if ctx is not None else threading.Lock()
 
     def read_memory_direct(self, probe_uid: str, address: int, size: int) -> Optional[bytes]:
         """直接读取内存（不 halt、不经过缓存层），仅适用于目标已暂停场景。

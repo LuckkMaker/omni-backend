@@ -60,6 +60,11 @@ RTT_SCAN_MAX_FAILURES = 8
 RTT_SCAN_PROBE_BYTES = 16
 # 连续多少个扫描块读取失败就判定整个 region 不可读并提前结束该 region。
 RTT_SCAN_MAX_CONSECUTIVE_FAILURES = 2
+# 启动前扫描控制块候选时最多返回多少个（boot+app 双固件通常 2 个）。
+RTT_SCAN_MAX_CANDIDATES = 8
+# 候选扫描的"低地址快速探测"范围（每个 RAM region 前 16KB）。
+# 控制块几乎总在 .bss 前部，命中时无需再做 192KB 全扫（全扫约 6.5s）。
+RTT_SCAN_QUICK_BYTES = 0x4000
 
 # ELF 中 RTT 控制块的符号名。pyOCD 官方 rtt_manager 也用这个名字。
 # 固件加载 ELF 时优先用符号地址直接定位，可完全跳过 RAM 全扫描（192KB 全扫
@@ -283,7 +288,8 @@ class _RttSession:
     """
 
     __slots__ = ("uid", "cb", "lock", "running", "stop", "thread",
-                 "up_channel", "down_channel", "user_halted")
+                 "up_channel", "down_channel", "user_halted", "expect_reset",
+                 "cb_address")
 
     def __init__(self, uid: str, cb, up_channel: int, down_channel: int):
         self.uid = uid
@@ -296,6 +302,13 @@ class _RttSession:
         self.up_channel = up_channel
         self.down_channel = down_channel
         self.user_halted = False
+        # RTT 页面自己的 "Reset"（reset_target）会在复位后继续复用本会话；
+        # 置位后轮询线程忽略这一次 S_RESET_ST，不把会话停掉。
+        self.expect_reset = False
+        # 控制块地址（由 _try_parse_at 记录）。用于轮询时校验控制块是否还在：
+        # bootloader 直接跳 app（不复位）时没有复位事件，但 app 的 .bss 会覆盖
+        # boot 的控制块，地址上的 "SEGGER RTT" 标识随之消失，据此判定固件已切换。
+        self.cb_address = getattr(cb, '_omni_cb_address', None)
 
 
 class RTTBackend:
@@ -321,6 +334,15 @@ class RTTBackend:
         self._ops_lock_stamp: dict[str, float] = {}
         # uid -> 上行数据环形缓存（供 REST / CLI 增量读取；stop 后保留历史）
         self._captures: dict[str, RttCapture] = {}
+        # uid -> 是否观测到目标复位（DHCSR.S_RESET_ST）。该位"读后即清"，任何
+        # 读取 DHCSR 的代码都会把它消费掉；这里在每次读 DHCSR 时先把复位事件
+        # 记下来，轮询线程再消费该标记，避免被状态查询接口抢先清掉而漏检。
+        self._reset_events: dict[str, bool] = {}
+        self._reset_events_lock = threading.Lock()
+        # 订阅设备复位事件：经由 pyocd_backend / Zone / Flash 发起的复位会在
+        # 复位完成后立刻广播，RTT 收到即作废当前会话，不再等轮询线程下一次
+        # （最多 3s）去读 DHCSR 发现复位。
+        event_manager.subscribe("device.reset", self._on_device_reset)
 
     def start(
         self,
@@ -458,8 +480,16 @@ class RTTBackend:
 
             # 诊断：目标状态
             state = "unknown"
+            # 必须在 halt 之前记录原始运行状态：搜索前会把目标 halt 住，
+            # 之后再读 get_state() 永远是 HALTED，会把"运行中的固件找不到控制块"
+            # 误判成"下载后停在复位向量"，从而触发【复位并运行】——在 boot/app
+            # 双固件场景会把设备复位回另一个固件（副作用极大）。
+            originally_halted = False
+            originally_running = False
             try:
                 state = target.get_state()
+                originally_halted = (state == Target.State.HALTED)
+                originally_running = (state == Target.State.RUNNING)
                 event_manager.log("info", f"RTT: target state before search: {state}")
             except Exception:
                 pass
@@ -524,6 +554,9 @@ class RTTBackend:
                     cb_obj = RTTControlBlock.from_target(target, address=addr, size=0)
                     cb_obj.start()
                     if len(cb_obj.up_channels) > 0:
+                        # 记下控制块地址：轮询线程据此判断控制块是否已被
+                        # 新固件覆盖（boot 直接跳 app、不复位时没有 S_RESET_ST）。
+                        cb_obj._omni_cb_address = addr
                         event_manager.log("info", f"RTT: 控制块已确认 @0x{addr:08X}（{origin}）")
                         return cb_obj
                     event_manager.log("warning", f"RTT: 0x{addr:08X} 处有 RTT 标识但无 up channel"
@@ -694,25 +727,23 @@ class RTTBackend:
             if _cancelled():
                 return _cancelled_result()
 
-            # 探测未命中且目标处于暂停态：主场景（如"下载程序后未复位运行"）固件
-            # 尚未初始化 RTT。单纯 resume 不会重跑启动代码，必须复位运行，让固件
-            # 初始化控制块后再搜索（对标 J-Link RTT Viewer 的默认行为）。
-            target_halted = False
-            try:
-                target_halted = (target.get_state() == Target.State.HALTED)
-            except Exception:
-                # 无法读取目标状态时保守按暂停态处理，尝试复位运行
-                target_halted = True
+            # 只有"搜索前目标就已经暂停"才需要复位运行：主场景（如"下载程序后
+            # 未复位运行"）固件尚未初始化 RTT，单纯 resume 不会重跑启动代码。
+            # 这里必须使用搜索前记录的 originally_halted（搜索过程本身会 halt 目标）；
+            # 且用户显式指定地址时绝不复位——该地址可能属于已切换的旧固件，
+            # 复位只会把设备带回另一个固件，而且 RTT 客户端（如 SEGGER RTT Viewer）
+            # 本就不应该为了附加会话而复位目标。
+            target_halted = originally_halted
             # 已经通过 ELF 符号确认控制块地址上放着"未初始化的控制块"时，
             # 说明固件根本没跑到 SEGGER_RTT_Init()（或者压根没在跑）。
             # 此时反复复位运行只是在烧时间（实测每次复位+全扫约 8s，
             # 两轮就是 17s），改用一次完整扫描确认即可。
-            if cb is None and target_halted and symbol_checked:
+            if cb is None and address is None and target_halted and symbol_checked:
                 event_manager.log("info",
                                   "RTT: 控制块地址上仍是未初始化数据，跳过复位重试，"
                                   "只做一次完整扫描确认...")
                 cb = _search_control_block()
-            elif cb is None and target_halted:
+            elif cb is None and address is None and target_halted:
                 event_manager.log("info",
                                   "RTT: 未找到控制块，执行【复位并运行】让固件初始化 RTT...")
                 reset_attempts = 0
@@ -760,6 +791,13 @@ class RTTBackend:
                 return _cancelled_result()
 
             if cb is None or len(cb.up_channels) == 0:
+                # 搜索过程 halt 了目标；若原本在运行必须恢复，避免附加失败后
+                # 把用户固件停在调试器里（RTT 附加不应改变目标运行状态）。
+                if originally_running:
+                    try:
+                        target.resume()
+                    except Exception:
+                        pass
                 # 失败时给出可执行的诊断：
                 #   1) 目标"当前停在哪"——固件在初始化 RTT 之前就挂住/跑飞时，
                 #      控制块永远不存在，扫描再久也没用。带上 PC+符号一眼可见。
@@ -767,6 +805,9 @@ class RTTBackend:
                 reason = f"（{last_error}）" if last_error else ""
                 where = _halted_location(uid)
                 msg = ("未检测到 SEGGER RTT 控制块" + reason + "。")
+                if address is not None:
+                    msg += ("若固件刚发生过切换（如 boot 跳到 app），该地址可能属于"
+                            "旧固件，请重新扫描控制块后再启动。")
                 if scan_failures:
                     # 扫描本身有读失败：真正的原因是"这些 RAM 段读不动"，
                     # 不要再让用户去怀疑固件有没有初始化 RTT。
@@ -822,6 +863,13 @@ class RTTBackend:
             except Exception:
                 pass
 
+            # 清掉本次启动过程中（如控制块未找到时的复位重试）留下的
+            # DHCSR.S_RESET_ST 与已记录的复位事件，避免轮询线程首次检查
+            # 就把刚建立的会话当成"固件切换"停掉。
+            self._read_dhcsr(uid, target)
+            with self._reset_events_lock:
+                self._reset_events.pop(uid, None)
+
             event_manager.log("info", f"RTT: started (up={up_channel}, down={down_channel})")
             event_manager.emit("rtt.started", {"uid": uid})
 
@@ -839,22 +887,151 @@ class RTTBackend:
             event_manager.emit("rtt.error", {"uid": uid, "error": str(e)})
             return {"success": False, "error": str(e)}
 
+    @staticmethod
+    def _channels_payload(cb) -> tuple[list, list]:
+        """把控制块的 up/down 通道转成前端/CLI 使用的字典列表。"""
+        up_channels = [
+            {"index": i, "name": ch.name if ch.name else "", "size": ch.size}
+            for i, ch in enumerate(cb.up_channels)
+        ]
+        down_channels = [
+            {"index": i, "name": ch.name if ch.name else "", "size": ch.size}
+            for i, ch in enumerate(cb.down_channels)
+        ]
+        return up_channels, down_channels
+
+    def scan_candidates(
+        self,
+        uid: str,
+        address: Optional[int] = None,
+        size: Optional[int] = None,
+    ) -> dict:
+        """扫描目标 RAM 中的所有 RTT 控制块候选，不启动会话。
+
+        app 跳 boot 时 SRAM 不清零，旧 app 的控制块可能与 boot 新初始化的
+        控制块同时留在 RAM 里。旧启动流程直接采用第一个命中（通常是低地址的
+        旧块），导致 RTT 连上后没有任何数据。这里把所有能通过解析校验的候选
+        都返回给前端，由用户选择；扫描只读内存，不建立会话、不做复位重试。
+
+        性能：先扫每个 RAM region 的前 16KB（控制块几乎总在 .bss 前部，
+        约 1s）；没有任何命中时才退化为全 RAM 扫描（约 6.5s）。
+
+        返回 ``{"success": True, "candidates": [{address, up_channels,
+        down_channels, matches_elf}]}``；扫描需要 halt 目标，结束时恢复原状态。
+        """
+        session = backend._get_session(uid)
+        if not session:
+            return {"success": False, "error": "探针未连接"}
+        target = session.target
+
+        # 与 start/reset 共用 per-uid 操作锁，避免扫描期间另一个流程操作目标。
+        with self._global_lock:
+            op_lock = self._ops_locks.setdefault(uid, threading.Lock())
+        if not op_lock.acquire(timeout=RTT_OP_LOCK_WAIT):
+            return {"success": False,
+                    "error": "已有另一个 RTT 启动/复位操作进行中，请稍后重试"}
+
+        try:
+            from pyocd.core.memory_map import MemoryType
+            from pyocd.core.target import Target
+            from pyocd.debug.rtt import RTTControlBlock
+
+            # 读取内存需要可靠的 halt；记录原状态以便扫描后恢复运行。
+            was_running = False
+            try:
+                was_running = target.get_state() == Target.State.RUNNING
+            except Exception:
+                pass
+            try:
+                target.halt()
+            except Exception as e:
+                event_manager.log("warning", f"RTT: 扫描控制块时 halt 失败: {e}")
+
+            # 当前 ELF 的 _SEGGER_RTT 地址只作为提示/排序依据，不作为"正确固件"的判据。
+            elf_cb_addr = None
+            try:
+                from core.elf_backend import elf_backend
+                if elf_backend.is_loaded(uid):
+                    elf_cb_addr = elf_backend.get_symbol_address(uid, RTT_CB_SYMBOL)
+            except Exception:
+                pass
+
+            found: list[int] = []
+            try:
+                if address is not None:
+                    ranges = [(address, size or 0x1000)]
+                else:
+                    mem_map = target.get_memory_map()
+                    ram_regions = list(mem_map.iter_matching_regions(type=MemoryType.RAM))
+                    ram_regions.sort(key=self._rtt_region_priority)
+                    ranges = [(r.start, r.length) for r in ram_regions]
+
+                def _collect(scope: Optional[int]):
+                    for start, length in ranges:
+                        if not length:
+                            continue
+                        res = self._fast_scan_region(
+                            target, start,
+                            max_bytes=(min(length, scope) if scope else length))
+                        if res.get("unreadable"):
+                            event_manager.log("info", f"RTT: 扫描 0x{start:08X} 不可读，跳过")
+                        for cand in res["candidates"]:
+                            if cand not in found:
+                                found.append(cand)
+
+                # 低地址快速探测：SEGGER 控制块几乎总在 .bss 前部（本对固件在
+                # 0x20000020 / 0x20000320）。每个 RAM region 只扫前 16KB，
+                # 0.6s 内即可列出常见场景的全部候选，避免每次启动全扫 192KB。
+                _collect(RTT_SCAN_QUICK_BYTES)
+                if not found and address is None:
+                    # 低地址没命中时才做全 RAM 扫描（控制块被链接到高地址等少见情况）
+                    event_manager.log("info", "RTT: 低地址未发现控制块，改为全 RAM 扫描...")
+                    _collect(None)
+
+                candidates = []
+                for cand in found:
+                    if len(candidates) >= RTT_SCAN_MAX_CANDIDATES:
+                        break
+                    try:
+                        cb_obj = RTTControlBlock.from_target(target, address=cand, size=0)
+                        cb_obj.start()
+                    except Exception as e:
+                        event_manager.log("info", f"RTT: 候选 0x{cand:08X} 解析失败: {e}")
+                        continue
+                    if len(cb_obj.up_channels) == 0:
+                        continue
+                    up_channels, down_channels = self._channels_payload(cb_obj)
+                    candidates.append({
+                        "address": cand,
+                        "up_channels": up_channels,
+                        "down_channels": down_channels,
+                        "matches_elf": elf_cb_addr == cand,
+                    })
+
+                # ELF 符号地址预选在前，其余按地址从高到低（新固件的控制块通常
+                # 在更高的 .bss 地址，旧残留块留在低地址）。仅作默认排序提示。
+                candidates.sort(key=lambda c: (0 if c["matches_elf"] else 1,
+                                               -c["address"]))
+                event_manager.log(
+                    "info", f"RTT: 控制块扫描完成，发现 {len(candidates)} 个候选: "
+                    + (", ".join(f"0x{c['address']:08X}" for c in candidates) or "无"))
+                return {"success": True, "candidates": candidates}
+            finally:
+                if was_running:
+                    try:
+                        target.resume()
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.exception("RTT scan candidates failed")
+            event_manager.log("error", f"RTT: 扫描控制块失败: {e}")
+            return {"success": False, "error": str(e)}
+        finally:
+            op_lock.release()
+
     def _build_start_result(self, cb, uid: str, up_channel: int, down_channel: int) -> dict:
         """构建 start 成功返回结果"""
-        up_channels = []
-        for i, ch in enumerate(cb.up_channels):
-            up_channels.append({
-                "index": i,
-                "name": ch.name if ch.name else "",
-                "size": ch.size,
-            })
-        down_channels = []
-        for i, ch in enumerate(cb.down_channels):
-            down_channels.append({
-                "index": i,
-                "name": ch.name if ch.name else "",
-                "size": ch.size,
-            })
+        up_channels, down_channels = self._channels_payload(cb)
         return {
             "success": True,
             "up_channels": up_channels,
@@ -905,11 +1082,15 @@ class RTTBackend:
                 event_manager.emit("rtt.stopped", {"uid": uid, "reason": "disconnected"})
                 break
 
-            # 定期检查目标内核状态，自动恢复因硬件复位而暂停的内核
+            # 定期检查目标状态，处理复位/暂停/无复位固件切换（boot 直接跳 app）
             state_check_counter += 1
             if state_check_counter >= STATE_CHECK_INTERVAL:
                 state_check_counter = 0
-                self._check_and_auto_resume(session)
+                self._check_and_handle_target_change(session)
+                # 检测到固件变化时会停止会话（见 _check_and_handle_target_change），
+                # 立即退出，不要再用旧控制块读一轮。
+                if session.stop.is_set() or self._sessions.get(uid) is not session:
+                    break
 
             # 与调试/Flash 操作协调：commander 调试命令、寄存器读取、Flash 操作
             # 都会持有 per-uid op_lock。RTT 轮询用非阻塞方式获取，拿不到就跳过本轮，
@@ -961,12 +1142,62 @@ class RTTBackend:
         # 线程退出时清理
         event_manager.log("info", f"RTT: polling stopped for probe {uid[:16]}")
 
-    def _check_and_auto_resume(self, session: _RttSession):
-        """检查目标内核状态，若被暂停且非用户主动暂停则自动恢复
+    def _read_dhcsr(self, uid: str, target) -> Optional[int]:
+        """读取 Cortex-M DHCSR，并记录 S_RESET_ST 复位事件。
 
-        硬件复位后 pyOCD 的 reset catch 机制会暂停内核，导致固件不运行、
-        RTT 无数据。此方法检测到该情况后自动 resume，并重新读取控制块描述符
-        以同步固件重新初始化后的 buffer 地址/大小。
+        读取会清除 sticky 的 ``S_RESET_ST``（"自上次读 DHCSR 后是否复位过"），
+        单次读即可同时拿到"是否刚复位"和"是否暂停"——普通 ``NVIC_SystemReset``
+        （app 跳 boot）不会让内核处于 HALTED，只靠 get_state() 检测不到。
+
+        由于该位"读后即清"，状态查询接口（/rtt/device/state 等）也会消费它；
+        所以这里把复位事件记到 ``_reset_events[uid]``，由轮询线程统一消费，
+        避免被别的调用抢先读掉导致漏检。
+        """
+        try:
+            from pyocd.coresight.cortex_m import CortexM
+            core = getattr(target, 'selected_core', None) or target
+            dhcsr = int(core.read32(CortexM.DHCSR))
+        except Exception:
+            return None
+        if dhcsr & CortexM.S_RESET_ST:
+            with self._reset_events_lock:
+                self._reset_events[uid] = True
+        return dhcsr
+
+    @staticmethod
+    def _control_block_invalid(session: _RttSession, target) -> bool:
+        """会话控制块地址上的 "SEGGER RTT" 标识是否已消失。
+
+        用于检测**没有复位事件**的固件切换：bootloader 通过 iap_app_jump()
+        直接设置 MSP/VTOR 后跳转，内核既不复位也不暂停，DHCSR 没有任何信号；
+        但 app 的 .bss 会覆盖 bootloader 的控制块，原地址上的标识随之消失，
+        说明当前会话已失效。读失败时返回 False，交给其他检测，避免偶发
+        链路错误误停会话。
+        """
+        addr = session.cb_address
+        if not addr:
+            return False
+        try:
+            head = bytes(target.read_memory_block8(addr, RTT_CB_ID_LEN))
+        except Exception:
+            return False
+        return not head.startswith(RTT_CB_ID)
+
+    def _check_and_handle_target_change(self, session: _RttSession):
+        """检查目标是否复位/暂停/切换固件，是则恢复运行并停止当前会话。
+
+        固件切换后原控制块地址属于旧固件，继续轮询只会读到过期缓冲、表现为
+        "连接着却一直没有输出"。三条判据覆盖不同切换方式：
+
+        1. DHCSR.S_RESET_ST：硬件复位 / 固件自复位（按键+复位、NVIC_SystemReset）；
+        2. DHCSR.S_HALT/S_LOCKUP：reset catch 暂停等；
+        3. 控制块地址上的 "SEGGER RTT" 标识消失：boot 直接跳 app（不复位、
+           不暂停）时，app 的 .bss 覆盖 boot 的控制块。
+
+        命中后停止会话并以 ``reason="reset"`` 通知前端：清空记住的控制块地址，
+        下次启动重新扫描并让用户选择。
+
+        注意：本方法在轮询线程内执行，stop() 不会 join 自身线程，安全。
         """
         uid = session.uid
         if session.user_halted:
@@ -979,7 +1210,7 @@ class RTTBackend:
         if not op_lock.acquire(blocking=False):
             return
         try:
-            from pyocd.core.target import Target
+            from pyocd.coresight.cortex_m import CortexM
             target = getattr(session.cb, 'target', None)
             if target is None:
                 py_session = backend._get_session(uid)
@@ -987,31 +1218,53 @@ class RTTBackend:
                     return
                 target = py_session.target
 
-            state = target.get_state()
-            if state == Target.State.HALTED:
-                event_manager.log("info",
-                                  "RTT: 检测到目标内核已暂停（可能由硬件复位触发），自动恢复...")
+            dhcsr = self._read_dhcsr(uid, target)
+            with self._reset_events_lock:
+                reset_seen = self._reset_events.pop(uid, False)
+            if dhcsr is not None:
+                halted = bool(dhcsr & (CortexM.S_HALT | CortexM.S_LOCKUP))
+            else:
+                # 读不到 DHCSR（非 Cortex-M 或链路异常）时退回状态查询
+                from pyocd.core.target import Target
+                try:
+                    halted = target.get_state() == Target.State.HALTED
+                except Exception:
+                    halted = False
+
+            stale = self._control_block_invalid(session, target)
+
+            if not (reset_seen or halted or stale):
+                return
+
+            # RTT 页面自己的 Reset 按钮：复位后续用同一固件/控制块，不停止会话
+            with self._global_lock:
+                expected = session.expect_reset
+                session.expect_reset = False
+            if expected:
+                if halted:
+                    try:
+                        target.resume()
+                    except Exception:
+                        pass
+                return
+
+            if reset_seen:
+                reason = "目标复位（S_RESET_ST）"
+            elif halted:
+                reason = "目标内核暂停（S_HALT）"
+            else:
+                reason = "控制块已被覆盖，固件已切换（无复位跳转）"
+            event_manager.log(
+                "info",
+                f"RTT: 检测到{reason}，恢复运行并停止当前 RTT 会话，"
+                "等待重新扫描控制块...")
+            if halted:
                 try:
                     target.resume()
                 except Exception as e:
                     event_manager.log("warning", f"RTT: 自动 resume 失败: {e}")
-                    return
-
-                # 等待固件重新初始化 RTT 控制块
-                time.sleep(0.3)
-
-                # 重新读取控制块描述符，确保缓存的 buffer 地址/大小与
-                # 复位后固件重新初始化的值一致（防止读取到旧地址导致数据异常）
-                try:
-                    with session.lock:
-                        for up_ch in session.cb.up_channels:
-                            if hasattr(up_ch, '_read_descriptor'):
-                                up_ch._read_descriptor()
-                except Exception as e:
-                    event_manager.log("warning",
-                                      f"RTT: 重新读取控制块描述符失败: {e}")
-
-                event_manager.log("info", "RTT: 目标内核已自动恢复运行")
+            # 原控制块地址可能已属于旧固件，停止会话让前端重新扫描选择。
+            self.stop(uid, reason="reset")
         except Exception:
             pass  # 状态检查失败不影响正常轮询
         finally:
@@ -1122,6 +1375,11 @@ class RTTBackend:
         # 记录本次获取锁的时间戳，供后续请求判断是否僵死
         with self._global_lock:
             self._ops_lock_stamp[uid] = time.monotonic()
+            # 这是 RTT 页面自己的复位：轮询线程不应把随后的 S_RESET_ST 当成
+            # "固件切换"而停掉会话（固件没变，控制块地址仍有效）。
+            rtt_session = self._sessions.get(uid)
+            if rtt_session is not None:
+                rtt_session.expect_reset = True
         try:
             # 复位分步日志：J-Link 下复位可能在某一步永久挂起（疑似 SWD 或 J-Link 驱动阻塞），
             # 卡住时日志会停在对应 [n/3] 以定位挂起点。
@@ -1157,10 +1415,18 @@ class RTTBackend:
                     if rtt_session is not None:
                         rtt_session.user_halted = True
 
+            # 注意：这里不主动读 DHCSR 清 S_RESET_ST。轮询线程下一次检查读到
+            # 该标志时会消费 expect_reset 并跳过停止会话（读 DHCSR 本身即清标志），
+            # 从而不会把下一次真实复位也吞掉。
             state = "running" if run else "halted"
             event_manager.log("info", "RTT: reset 完成，仅芯片复位")
             return {"success": True, "state": state}
         except Exception as e:
+            # 复位失败时撤销标记，避免下一次真实复位被吞掉
+            with self._global_lock:
+                rtt_session = self._sessions.get(uid)
+                if rtt_session is not None:
+                    rtt_session.expect_reset = False
             event_manager.log("warning", f"RTT: reset 目标失败: {e}")
             return {"success": False, "error": str(e)}
         finally:
@@ -1339,6 +1605,9 @@ class RTTBackend:
             return {"success": False, "error": "探针未连接", "state": "unknown"}
         try:
             from pyocd.core.target import Target
+            # 先读一次 DHCSR 记录可能存在的复位事件（S_RESET_ST 读后即清），
+            # 否则本接口会与轮询线程抢着消费该位，导致固件切换漏检。
+            self._read_dhcsr(uid, session.target)
             state = session.target.get_state()
             if state == Target.State.RUNNING:
                 return {"success": True, "state": "running"}
@@ -1465,12 +1734,45 @@ class RTTBackend:
         event_manager.emit("rtt.stopped", {"uid": uid, "reason": reason})
         return {"success": True}
 
-    def on_probe_disconnected(self, uid: str):
-        """探针断开时调用，清理 RTT 会话"""
+    def _on_device_reset(self, data: dict) -> None:
+        """处理 ``device.reset``：立即作废当前 RTT 会话。
+
+        复位后原控制块地址属于上一段固件运行周期，继续轮询只会读到旧内存。
+        这里丢到后台线程执行，避免 stop() 的 join(1s) 拖慢复位请求的 HTTP 响应。
+        """
+        uid = (data or {}).get("uid")
+        if not uid:
+            return
         with self._global_lock:
-            has_session = uid in self._sessions
-        if has_session or uid in self._starting:
+            active = uid in self._sessions or uid in self._starting
+        if not active:
+            return
+        threading.Thread(target=self.stop, args=(uid, "reset"), daemon=True).start()
+
+    def get_cb_address(self, uid: str) -> Optional[int]:
+        """当前会话使用的控制块地址（无会话返回 None）。"""
+        with self._global_lock:
+            session = self._sessions.get(uid)
+        return session.cb_address if session is not None else None
+
+    def cleanup_probe(self, uid: str) -> None:
+        """探针生命周期结束：停止会话并丢弃该探针的缓存/复位标记。
+
+        由 probe_registry.teardown 统一调用，避免断开时漏清某个模块的状态。
+        """
+        with self._global_lock:
+            active = uid in self._sessions or uid in self._starting
+        if active:
             self.stop(uid, reason="disconnected")
+        with self._global_lock:
+            self._captures.pop(uid, None)
+            self._starting.pop(uid, None)
+        with self._reset_events_lock:
+            self._reset_events.pop(uid, None)
+
+    def on_probe_disconnected(self, uid: str):
+        """兼容入口：探针断开时清理 RTT 会话（内部转调 cleanup_probe）。"""
+        self.cleanup_probe(uid)
 
     def cleanup_all(self):
         """清理所有 RTT 会话（应用退出时调用）"""

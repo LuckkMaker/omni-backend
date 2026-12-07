@@ -31,6 +31,11 @@ router = APIRouter()
 # 正常路径（ELF 符号命中或控制块在 .bss 前部）是亚秒级，这里只是兜底上限。
 RTT_START_TIMEOUT = 30.0
 
+# 控制块扫描超时（秒）。全 RAM 扫描（含不可读区段的探测）比启动更轻，
+# 但在 J-Link 下首次访问坏区段可能耗时数秒，因此留足余量。
+# 前端 rttService.scan 的超时（35s）必须大于此值。
+RTT_SCAN_TIMEOUT = 25.0
+
 # 设备复位超时（秒）。复位仅 halt + reset +（可选）resume，
 # 正常情况下 1~2s 完成；此处用于防止 J-Link 等探针 reset 期间 SWD 挂起。
 # 小于前端 rttService.deviceReset 的 axios timeout（20s），确保后端先返回明确的 408。
@@ -43,6 +48,12 @@ class RttStartRequest(BaseModel):
     size: Optional[int] = None        # 搜索范围
     up_channel: int = 0               # 监听的 up channel（target -> host）
     down_channel: int = 0             # 发送的 down channel（host -> target）
+
+
+class RttScanRequest(BaseModel):
+    """控制块扫描请求（可选限定范围）"""
+    address: Optional[int] = None     # 扫描起始地址，None 则遍历所有 RAM region
+    size: Optional[int] = None        # 扫描范围，仅 address 给定时生效
 
 
 class RttSendRequest(BaseModel):
@@ -115,6 +126,121 @@ async def rtt_start(uid: str, req: RttStartRequest):
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result.get("error", "RTT start failed"))
     return result
+
+
+@router.post("/probes/{uid}/rtt/scan")
+async def rtt_scan(uid: str, req: Optional[RttScanRequest] = None):
+    """扫描目标 RAM 中的所有 RTT 控制块候选（不启动会话）
+
+    app 跳 boot 时 SRAM 不清零，旧 app 的控制块可能与 boot 重新初始化的
+    控制块同时存在。前端启动前先调用本接口：0 个候选走原启动兜底，1 个直接
+    带地址启动，多个弹框让用户选择。ELF 的 _SEGGER_RTT 符号地址仅用于预选
+    提示，不作为判断"当前运行固件"的依据（固件可能由其他工具烧录）。
+
+    扫描需要短暂 halt 目标，结束后恢复原运行状态。
+    """
+    address = req.address if req is not None else None
+    size = req.size if req is not None else None
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(rtt_backend.scan_candidates, uid,
+                              address=address, size=size),
+            timeout=RTT_SCAN_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        msg = (f"RTT 控制块扫描超时（{int(RTT_SCAN_TIMEOUT)}秒）。"
+               "可能是外部工具占用调试接口或 session 状态异常，"
+               "请断开并重新连接仿真器后重试")
+        event_manager.log("error", f"RTT: {msg}")
+        raise HTTPException(status_code=408, detail=msg)
+
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result.get("error", "RTT scan failed"))
+    return result
+
+
+@router.post("/probes/{uid}/rtt/attach")
+async def rtt_attach(uid: str, req: RttStartRequest):
+    """一次性完成"扫描控制块 + 启动会话"。
+
+    返回稳定的 error_code，前端无需解析错误文案：
+      - ``multiple_candidates``：需要用户在 ``candidates`` 中选择，带 address 再调用；
+      - ``no_control_block``：地址/扫描范围内没有可用控制块；
+      - ``not_connected`` / ``busy`` / ``timeout`` / ``cancelled`` / ``internal``。
+
+    自动模式（address=None）先扫描（低地址优先，未命中再全扫）：
+    0 个候选走原启动兜底，1 个直接带地址启动，多个返回候选列表让用户选择。
+    指定 address 时不做扫描，直接在该地址启动。
+    """
+    if not backend.is_connected(uid):
+        return {"success": False, "started": False, "error_code": "not_connected",
+                "error": "探针未连接"}
+
+    address = req.address
+    candidates: list = []
+
+    if address is None:
+        try:
+            scan = await asyncio.wait_for(
+                asyncio.to_thread(rtt_backend.scan_candidates, uid,
+                                  address=None, size=req.size),
+                timeout=RTT_SCAN_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            msg = (f"RTT 控制块扫描超时（{int(RTT_SCAN_TIMEOUT)}秒）。"
+                   "可能是外部工具占用调试接口或 session 状态异常，"
+                   "请断开并重新连接仿真器后重试")
+            event_manager.log("error", f"RTT: {msg}")
+            return {"success": False, "started": False, "error_code": "timeout",
+                    "error": msg}
+        if not scan.get("success"):
+            return {"success": False, "started": False, "error_code": "internal",
+                    "error": scan.get("error", "RTT scan failed")}
+        candidates = scan.get("candidates") or []
+        if len(candidates) > 1:
+            return {"success": False, "started": False,
+                    "error_code": "multiple_candidates",
+                    "candidates": candidates,
+                    "error": "发现多个 RTT 控制块候选，请选择当前固件对应的控制块"}
+        if len(candidates) == 1:
+            address = candidates[0].get("address")
+
+    try:
+        result = await asyncio.wait_for(
+            asyncio.to_thread(
+                rtt_backend.start,
+                uid,
+                address=address,
+                size=req.size,
+                up_channel=req.up_channel,
+                down_channel=req.down_channel,
+            ),
+            timeout=RTT_START_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        cancelled = await asyncio.to_thread(rtt_backend.cancel_start, uid, "timeout")
+        msg = (f"RTT 启动超时（{int(RTT_START_TIMEOUT)}秒）。"
+               "可能是外部工具占用调试接口或 session 状态异常，"
+               "请断开并重新连接仿真器后重试")
+        if cancelled:
+            msg += "；已取消后台仍在进行的启动"
+        event_manager.log("error", f"RTT: {msg}")
+        event_manager.emit("rtt.error", {"uid": uid, "error": msg})
+        return {"success": False, "started": False, "error_code": "timeout",
+                "error": msg}
+
+    if result.get("cancelled"):
+        return {"success": False, "started": False, "error_code": "cancelled",
+                "error": result.get("error")}
+    if result.get("busy"):
+        return {"success": False, "started": False, "error_code": "busy",
+                "error": result.get("error")}
+    if not result.get("success"):
+        return {"success": False, "started": False, "error_code": "no_control_block",
+                "error": result.get("error", "RTT start failed"),
+                "candidates": candidates}
+
+    return {**result, "started": True, "address": address, "error_code": None}
 
 
 @router.post("/probes/{uid}/rtt/stop")
