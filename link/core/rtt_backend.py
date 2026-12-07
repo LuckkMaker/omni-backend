@@ -447,10 +447,12 @@ class RTTBackend:
         if _cancelled():
             return _cancelled_result()
 
-        # 互斥检查：同一探针下 Monitor 与 RTT 不能同时运行
+        # 互斥检查：Monitor 的 SWD 采样与 RTT 轮询会并发访问同一 target，必须互斥；
+        # Monitor 的 RTT 模式本身依赖本会话取数（共用上行 capture 环），不能挡。
         try:
             from core.monitor_backend import monitor_backend
-            if monitor_backend.is_running(uid):
+            if (monitor_backend.is_running(uid)
+                    and monitor_backend.get_transport(uid) != "rtt"):
                 return {"success": False,
                         "error": "Monitor 采样正在运行，请先停止 Monitor 再启动 RTT"}
         except Exception:
