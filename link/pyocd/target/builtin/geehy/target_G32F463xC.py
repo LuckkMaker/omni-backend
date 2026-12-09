@@ -15,8 +15,8 @@
 # limitations under the License.
 
 #
-# Flash algorithm generated from G32F463_256.FLM using generate_flash_algo.py.
-# G32F463: 256KB Flash, 128KB SRAM.
+# Flash algorithm generated from G32F462_463_464_256.FLM using generate_flash_algo.py.
+# G32F462/463/464: 256KB Flash, 128KB SRAM.
 #
 
 from ....coresight.coresight_target import CoreSightTarget
@@ -38,7 +38,7 @@ class DBGMCU:
     APB2F_VALUE = 0x00000003  # TMR1 | TMR8 freeze when halted
 
 
-# Generated from G32F463_256.FLM (Geehy G32F463 256KB Flash)
+# Generated from G32F462_463_464_256.FLM (Geehy G32F462/463/464 256KB Flash)
 FLASH_ALGO = {
     'load_address': 0x20000000,
     # Flash algorithm as a hex string
@@ -90,12 +90,13 @@ FLASH_ALGO = {
 }
 
 
-class G32F463xC(CoreSightTarget):
-    """G32F463: 256KB Flash, 128KB SRAM."""
+class _G32F46xBase(CoreSightTarget):
+    """Common implementation for the G32F462/463/464 family: 256KB Flash, 128KB SRAM."""
 
     VENDOR = "Geehy"
+    SVD_NAME = "G32F463.svd"
 
-    # G32F463 Flash layout (256KB), decode/erase granularity 1KB from FLM.
+    # G32F462/463/464 Flash layout (256KB), decode/erase granularity 1KB from FLM.
     MEMORY_MAP = MemoryMap(
         FlashRegion(start=0x08000000, length=0x40000, sector_size=0x400,
                     page_size=0x400, is_boot_memory=True,
@@ -106,9 +107,69 @@ class G32F463xC(CoreSightTarget):
 
     def __init__(self, session):
         super().__init__(session, self.MEMORY_MAP)
-        self._svd_location = SVDFile.from_builtin("G32F463.svd")
+        self._svd_location = SVDFile.from_builtin(self.SVD_NAME)
 
     def post_connect_hook(self):
         self.write32(DBGMCU.CFG, DBGMCU.CFG_VALUE)
         self.write32(DBGMCU.APB1F, DBGMCU.APB1F_VALUE)
         self.write32(DBGMCU.APB2F, DBGMCU.APB2F_VALUE)
+
+
+class G32F462KC(_G32F46xBase):
+    """G32F462KC: 256KB Flash, 128KB SRAM."""
+
+    SVD_NAME = "G32F462.svd"
+
+
+class G32F462CC(_G32F46xBase):
+    """G32F462CC: 256KB Flash, 128KB SRAM."""
+
+    SVD_NAME = "G32F462.svd"
+
+
+class G32F462RC(_G32F46xBase):
+    """G32F462RC: 256KB Flash, 128KB SRAM."""
+
+    SVD_NAME = "G32F462.svd"
+
+
+class G32F463KC(_G32F46xBase):
+    """G32F463KC: 256KB Flash, 128KB SRAM."""
+
+
+class G32F463CC(_G32F46xBase):
+    """G32F463CC: 256KB Flash, 128KB SRAM."""
+
+
+class G32F463RC(_G32F46xBase):
+    """G32F463RC: 256KB Flash, 128KB SRAM."""
+
+
+class G32F464KC(_G32F46xBase):
+    """G32F464KC: 256KB Flash, 128KB SRAM."""
+
+    SVD_NAME = "G32F464.svd"
+
+
+class G32F464CC(_G32F46xBase):
+    """G32F464CC: 256KB Flash, 128KB SRAM."""
+
+    SVD_NAME = "G32F464.svd"
+
+
+class G32F464RC(_G32F46xBase):
+    """G32F464RC: 256KB Flash, 128KB SRAM."""
+
+    SVD_NAME = "G32F464.svd"
+
+
+class G32F464CF(_G32F46xBase):
+    """G32F464CF: 256KB Flash, 128KB SRAM."""
+
+    SVD_NAME = "G32F464.svd"
+
+
+class G32F464RF(_G32F46xBase):
+    """G32F464RF: 256KB Flash, 128KB SRAM."""
+
+    SVD_NAME = "G32F464.svd"
