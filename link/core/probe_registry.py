@@ -163,7 +163,8 @@ class ProbeRegistry:
         ctx.meta["disconnect_reason"] = reason
 
         # 子系统清理（惰性导入，避免循环依赖）。任何一项失败不影响其它项。
-        for fn in (self._cleanup_rtt, self._cleanup_monitor, self._cleanup_commander):
+        for fn in (self._cleanup_rtt, self._cleanup_monitor, self._cleanup_commander,
+                   self._cleanup_elf):
             try:
                 fn(uid)
             except Exception:
@@ -243,6 +244,17 @@ class ProbeRegistry:
     def _cleanup_commander(uid: str) -> None:
         from core.commander_backend import commander_backend
         commander_backend.reset_context(uid)
+
+    @staticmethod
+    def _cleanup_elf(uid: str) -> None:
+        """释放该探针的 ELF 解码器（符号表 / DWARF / 源码索引 / 文件句柄）。
+
+        Zone 的 ELF 是随调试会话加载的，探针断开后前端也会清掉 elfPath；后端不释放
+        的话这些数据会常驻内存直到应用退出，而且重连后 elf/info 仍返回"已加载"，
+        与前端状态不一致（前端以为需要重新加载，后端却还留着旧文件的符号）。
+        """
+        from core.elf_backend import elf_backend
+        elf_backend.close(uid)
 
     @staticmethod
     def _rtt_status(uid: str) -> Optional[dict]:
