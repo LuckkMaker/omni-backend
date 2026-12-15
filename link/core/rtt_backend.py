@@ -9,6 +9,7 @@
 
 import time
 import base64
+import re
 import threading
 import logging
 from collections import deque
@@ -66,6 +67,16 @@ RTT_SCAN_MAX_CANDIDATES = 8
 # 候选扫描的"低地址快速探测"范围（每个 RAM region 前 16KB）。
 # 控制块几乎总在 .bss 前部，命中时无需再做 192KB 全扫（全扫约 6.5s）。
 RTT_SCAN_QUICK_BYTES = 0x4000
+# 通道名（SEGGER 的 acName 是 char[16]）的可信长度上限：pyOCD 读不到 '\0'
+# 时会一路读到 512 字节，残留控制块的 sName 指向被擦除的 RAM 时就会得到
+# 几百个 \xff 的"名字"。正常的通道名（含非 ASCII）不会有这么长。
+RTT_CHANNEL_NAME_LIMIT = 128
+# 通道名展示长度上限（J-Link RTT Viewer 同样只显示缩写）。
+RTT_CHANNEL_NAME_MAX = 32
+
+# pyOCD 用 errors='backslashreplace' 解码 sName 指向的 C 字符串，
+# 非 UTF-8 字节会变成 "\xHH" 字面文本。
+_CHANNEL_NAME_ESCAPE_RE = re.compile(r'\\x[0-9a-fA-F]{2}')
 
 # ELF 中 RTT 控制块的符号名。pyOCD 官方 rtt_manager 也用这个名字。
 # 固件加载 ELF 时优先用符号地址直接定位，可完全跳过 RAM 全扫描（192KB 全扫
@@ -79,6 +90,26 @@ RTT_CB_SYMBOL = '_SEGGER_RTT'
 RTT_CAPTURE_MAX_BYTES = 64 * 1024
 # 单次 REST 读取允许的最大字节数（防止一次请求拷贝过大）
 RTT_CAPTURE_MAX_READ = 1024 * 1024
+
+
+def _channel_name(raw: Optional[str]) -> tuple[str, bool]:
+    """清洗 pyOCD 解出的 RTT 通道名，返回 (可展示的名字, 是否可信)。
+
+    控制块残留（描述符的 sName 指向被擦除/覆写的 RAM）时，pyOCD 读不到 '\\0'
+    会把 512 字节垃圾解成 ``\\xff\\xff...`` 这样的长串。这类名字既不该展示，
+    也说明该控制块没有被当前固件初始化——扫描候选时据此过滤残留块。
+    """
+    if not raw:
+        return "", True
+    trusted = len(raw) <= RTT_CHANNEL_NAME_LIMIT \
+        and all(ch.isprintable() for ch in raw)
+    if trusted:
+        return raw[:RTT_CHANNEL_NAME_MAX], True
+    # 垃圾名：保留第一个无效字节之前的部分（通常就是空串）
+    cut = _CHANNEL_NAME_ESCAPE_RE.search(raw)
+    head = raw[:cut.start()] if cut else raw
+    head = "".join(ch for ch in head if ch.isprintable())
+    return head[:RTT_CHANNEL_NAME_MAX], False
 
 
 class RttCapture:
@@ -541,6 +572,9 @@ class RTTBackend:
             # 不可读的 CCM 区段没必要每次再花几秒去失败一次（J-Link 首次
             # 访问坏区段可能要 2~9s）。
             dead_ranges: list[tuple[int, int]] = []
+            # 本次搜索中跳过的残留控制块地址（通道名未初始化）。失败信息里要
+            # 说清楚"看到的是旧块"，否则用户会以为扫描根本没找到东西。
+            stale_blocks: list[int] = []
 
             def _in_dead_range(lo: int, hi: int) -> bool:
                 for dead_lo, dead_hi in dead_ranges:
@@ -556,6 +590,17 @@ class RTTBackend:
                     cb_obj = RTTControlBlock.from_target(target, address=addr, size=0)
                     cb_obj.start()
                     if len(cb_obj.up_channels) > 0:
+                        # 通道名是未初始化内存：该块没有被当前固件初始化（app/boot
+                        # 切换后留下的残留块）。连上去只会"启动成功但没有数据"，
+                        # 所以与扫描候选保持同一判定，直接忽略。
+                        if RTTBackend._is_stale_block(cb_obj):
+                            if addr not in stale_blocks:
+                                stale_blocks.append(addr)
+                            event_manager.log(
+                                "warning",
+                                f"RTT: 0x{addr:08X} 处控制块的通道名是未初始化数据"
+                                f"（{origin}），判定为残留控制块，忽略")
+                            return None
                         # 记下控制块地址：轮询线程据此判断控制块是否已被
                         # 新固件覆盖（boot 直接跳 app、不复位时没有 S_RESET_ST）。
                         cb_obj._omni_cb_address = addr
@@ -785,7 +830,8 @@ class RTTBackend:
                                           "RTT: 仍未找到控制块，再次复位运行尝试初始化...")
 
             # 目标正运行但低地址未命中：控制块可能位于 RAM 高地址，做一次完整扫描确认
-            if cb is None and not target_halted and not _cancelled():
+            # （用户显式指定地址时只该看那个地址，重复"全扫"只是在同一个地址上重试）
+            if cb is None and address is None and not target_halted and not _cancelled():
                 event_manager.log("info", "RTT: 低地址未命中，对全部 RAM 完整扫描...")
                 cb = _search_control_block()
 
@@ -810,6 +856,12 @@ class RTTBackend:
                 if address is not None:
                     msg += ("若固件刚发生过切换（如 boot 跳到 app），该地址可能属于"
                             "旧固件，请重新扫描控制块后再启动。")
+                if stale_blocks:
+                    # 找到了标识但没有可用的通道名：这是旧固件留下的残块，
+                    # 当前固件没有初始化 RTT。明确说出来，别让用户以为"没扫到"。
+                    shown = "、".join(f"0x{a:08X}" for a in stale_blocks[:3])
+                    msg += (f"RAM 中的 {len(stale_blocks)} 个残留控制块（{shown}）"
+                            "通道名是未初始化数据，属于旧固件残留，不能用于当前固件；")
                 if scan_failures:
                     # 扫描本身有读失败：真正的原因是"这些 RAM 段读不动"，
                     # 不要再让用户去怀疑固件有没有初始化 RTT。
@@ -893,14 +945,32 @@ class RTTBackend:
             return {"success": False, "error": str(e)}
 
     @staticmethod
+    def _is_stale_block(cb) -> bool:
+        """控制块是否是残留块（未被当前固件初始化）。
+
+        判据：任一通道的名字解不出可读字符串。固件初始化 RTT 时一定会给通道
+        写上名字（默认 "Terminal"）或留空（sName=0）；名字指向被擦除/覆写的
+        RAM（pyOCD 解出几百个 ``\\xff``）只可能是 app/boot 切换留下的残块——
+        连上去"启动成功"但永远没有数据。
+        """
+        for ch in (*cb.up_channels, *cb.down_channels):
+            if not _channel_name(ch.name)[1]:
+                return True
+        return False
+
+    @staticmethod
     def _channels_payload(cb) -> tuple[list, list]:
-        """把控制块的 up/down 通道转成前端/CLI 使用的字典列表。"""
+        """把控制块的 up/down 通道转成前端/CLI 使用的字典列表。
+
+        pyOCD 解出的 name 可能是未初始化内存（几百个 ``\\xff``），这里统一
+        清洗后再交给前端/CLI，避免垃圾串撑爆通道下拉框与控制块选择弹窗。
+        """
         up_channels = [
-            {"index": i, "name": ch.name if ch.name else "", "size": ch.size}
+            {"index": i, "name": _channel_name(ch.name)[0], "size": ch.size}
             for i, ch in enumerate(cb.up_channels)
         ]
         down_channels = [
-            {"index": i, "name": ch.name if ch.name else "", "size": ch.size}
+            {"index": i, "name": _channel_name(ch.name)[0], "size": ch.size}
             for i, ch in enumerate(cb.down_channels)
         ]
         return up_channels, down_channels
@@ -1005,6 +1075,14 @@ class RTTBackend:
                         continue
                     if len(cb_obj.up_channels) == 0:
                         continue
+                    # 残留控制块（通道名指向未初始化内存）：列进选择弹窗只会让
+                    # 用户选到"连上却没有数据"的旧块。
+                    if self._is_stale_block(cb_obj):
+                        event_manager.log(
+                            "info",
+                            f"RTT: 候选 0x{cand:08X} 的通道名是未初始化数据，"
+                            "判定为残留控制块并跳过")
+                        continue
                     up_channels, down_channels = self._channels_payload(cb_obj)
                     candidates.append({
                         "address": cand,
@@ -1035,10 +1113,16 @@ class RTTBackend:
             op_lock.release()
 
     def _build_start_result(self, cb, uid: str, up_channel: int, down_channel: int) -> dict:
-        """构建 start 成功返回结果"""
+        """构建 start 成功返回结果
+
+        ``address`` 是实际生效的控制块地址：前端/CLI 用它显示"连到了哪个块"。
+        自动模式（扫描未命中后由 start 内部回退搜索命中）时调用方并不知道
+        地址，必须以这里返回的为准，否则前端会拿到 null。
+        """
         up_channels, down_channels = self._channels_payload(cb)
         return {
             "success": True,
+            "address": getattr(cb, '_omni_cb_address', None),
             "up_channels": up_channels,
             "down_channels": down_channels,
             "up_channel": up_channel,

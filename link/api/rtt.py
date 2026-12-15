@@ -240,7 +240,8 @@ async def rtt_attach(uid: str, req: RttStartRequest):
                 "error": result.get("error", "RTT start failed"),
                 "candidates": candidates}
 
-    return {**result, "started": True, "address": address, "error_code": None}
+    return {**result, "started": True,
+            "address": result.get("address") or address, "error_code": None}
 
 
 @router.post("/probes/{uid}/rtt/stop")
