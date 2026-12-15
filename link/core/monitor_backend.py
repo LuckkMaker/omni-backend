@@ -226,6 +226,10 @@ class MonitorBackend:
         session = backend._get_session(uid)
         if not session:
             return {"success": False, "error": "探针未连接"}
+        # 没有变量时不能"启动成功"：过去会返回 success 并显示运行中，但采样线程
+        # 没有任何变量可读，波形永远空白，用户只会以为监控坏了。
+        if not self._variables.get(uid):
+            return {"success": False, "error": "未添加监控变量，请先添加变量再启动采样"}
 
         # 重启采样前先停旧会话（RTT 模式会一并停止旧的、由本模块启动的 RTT 会话）
         with self._global_lock:
@@ -519,6 +523,8 @@ class MonitorBackend:
         consecutive_errors = 0
         pending_samples: list = []  # 批量推送缓冲
         last_t_ms = 0.0  # 上一个采样点时间戳，确保严格单调递增（uPlot 要求）
+        last_state_check = 0.0
+        last_halted = False
 
         while True:
             running = self._running.get(uid)
@@ -535,6 +541,51 @@ class MonitorBackend:
                 break
 
             t0 = time.perf_counter()
+
+            # 内核暂停时变量值不会变化（波形是一条直线），但此前没有任何提示，
+            # 用户会以为 Monitor 坏了。这里每秒探测一次内核状态，只在状态切换时
+            # 提示一次：暂停 → 警告；恢复运行 → 信息。
+            if t0 - last_state_check >= 1.0:
+                last_state_check = t0
+                halted = False
+                try:
+                    sess = backend._get_session(uid)
+                    halted = bool(sess is not None and sess.target.is_halted())
+                except Exception:
+                    halted = False
+                if halted and not last_halted:
+                    # 区分「哪个子系统主动暂停」与「目标自行停下」：前者是 Zone/RTT/CLI
+                    # 的用户操作，后者多为断点命中 / 复位 / Flash 操作，提示语需要不同。
+                    owners: set[str] = set()
+                    pc_text = ""
+                    try:
+                        owners = probe_registry.halted_by(uid)
+                    except Exception:
+                        pass
+                    try:
+                        sess2 = backend._get_session(uid)
+                        if sess2 is not None:
+                            pc = int(sess2.target.selected_core_or_raise.read_core_register("pc")) & ~1
+                            pc_text = f" PC=0x{pc:08x}"
+                    except Exception:
+                        pass
+                    if owners:
+                        who = "/".join(sorted(owners))
+                        message = (f"目标内核被 {who} 暂停，采样值不会变化。"
+                                   f"请恢复运行后继续观测。")
+                    else:
+                        message = ("目标内核已暂停（非 Monitor 主动暂停），采样值不会变化。"
+                                   "可能命中断点 / 刚做过复位或 Flash 操作，请点击 Run 恢复运行。")
+                    event_manager.log(
+                        "warning",
+                        f"Monitor: 目标内核已暂停{pc_text}，采样值不会变化 "
+                        f"(owners={sorted(owners) or 'none'}, probe {uid[:16]})",
+                    )
+                    event_manager.emit("monitor.warning", {"uid": uid, "message": message})
+                elif last_halted and not halted:
+                    event_manager.log(
+                        "info", f"Monitor: 目标内核已恢复运行 (probe {uid[:16]})")
+                last_halted = halted
 
             # 暂停状态：跳过采样但保持线程存活
             paused = self._paused.get(uid)
@@ -1795,10 +1846,15 @@ class MonitorBackend:
         }
 
     def _latest_t_ms(self, uid: str):
+        # 落盘器给了 None（还没落盘/落盘失败/文件被外部改动）时要继续回退到
+        # RingBuffer，否则 latest_t_ms 会一直是 null——CLI `monitor read --follow`
+        # 的默认游标就没有依据。
         rec = self._recorders.get(uid)
         if rec is not None:
             try:
-                return rec.latest_t_ms()
+                t = rec.latest_t_ms()
+                if t is not None:
+                    return t
             except Exception:
                 pass
         rb = self._ring_buffers.get(uid)
@@ -1812,7 +1868,8 @@ class MonitorBackend:
 
     def on_probe_disconnected(self, uid: str):
         """探针断开时调用，清理 Monitor 会话"""
-        if uid in self._running or uid in self._variables:
+        # 只清理运行态；变量列表要留给重连后的下一次启动（见下方说明）
+        if uid in self._running:
             self.stop(uid)
         # 清理 ELF 与 DWARF 缓存
         f = self._elf_files.pop(uid, None)
@@ -1824,14 +1881,24 @@ class MonitorBackend:
         self._elf_decoders.pop(uid, None)
         self._dwarf_info.pop(uid, None)
         self._dwarf_cache.pop(uid, None)
+        # 释放落盘文件句柄（文件保留在磁盘上，历史/CSV 仍可读取）。不断连就一直
+        # 占着句柄，探针拔掉后 backend 也不再驱动这个会话，属于纯泄漏。
+        rec = self._recorders.get(uid)
+        if rec is not None:
+            try:
+                rec.close()
+            except Exception:
+                pass
         # RTT 会话由 probe_registry.teardown → rtt_backend.cleanup_probe 统一停止，
         # 这里只清理归属标记（停止采样时线程已处理过自己启动的会话）。
         self._rtt_owned.pop(uid, None)
         self._transport.pop(uid, None)
         self._transport_type.pop(uid, None)  # 探针断开后清除传输类型缓存，重连时重新检测
         self._pipeline_disabled.pop(uid, None)  # 同步清除流水线降级标志
-        self._variables.pop(uid, None)
         self._ring_buffers.pop(uid, None)
+        # 变量列表保留：它只是 (名称/地址/类型) 元数据，重连后前端仍显示着同一批
+        # 变量。这里清掉会导致"重连后点启动没有任何波形"（后端拿着空变量列表
+        # 启动采样却不报错）。变量 id 也必须保持稳定，否则前端通道与波形对不上。
 
     def cleanup_all(self):
         """清理所有 Monitor 会话（应用退出时调用）"""
