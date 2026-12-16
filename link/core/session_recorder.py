@@ -157,7 +157,15 @@ class SessionRecorder:
             return list(self._files)
 
     def latest_t_ms(self):
-        """最新样本时间戳（只读最后文件末尾样本，O(1)，避免全量解析）"""
+        """最新样本时间戳（只读 Header + 最后一个样本，避免全量解析）
+
+        两点约束：
+        1. 采样中样本还在用户态缓冲里，必须先 flush，否则文件里只有 Header，
+           会一直返回 None（表现为监控在跑但 latest_t_ms 恒为 null）；
+        2. 状态接口被 GUI/CLI 每 2s 轮询一次，采样文件可能上百 MB，不能整文件
+           读进来——只读 Header 定位 record stride，再 seek 到末尾读 8 字节。
+        """
+        self.flush()
         with self._lock:
             files = list(self._files)
         if not files:
@@ -165,30 +173,34 @@ class SessionRecorder:
         path = files[-1]
         try:
             with open(path, "rb") as f:
-                data = f.read()
-        except OSError:
-            return None
-        if len(data) < 18 or data[:8] != MAGIC:
-            return None
-        try:
-            _version, header_size, var_count, _ = struct.unpack("<HIHH", data[8:18])
-            if header_size > len(data):
-                return None
-            stride = 8
-            pos = 18
-            for _ in range(var_count):
-                pos += 16
-                nlen = data[pos]; pos += 1
-                pos += nlen
-                pos += 1  # code
-                stride += data[pos]; pos += 1
-                pos += 4  # address
-            # 最后完整样本的 t_ms 在 header_size + (n-1)*stride 处
-            tail = len(data) - stride
-            if tail < header_size:
-                return None
-            return struct.unpack("<d", data[tail:tail + 8])[0]
-        except (IndexError, struct.error):
+                head = f.read(18)
+                if len(head) < 18 or head[:8] != MAGIC:
+                    return None
+                _version, header_size, var_count, _ = struct.unpack("<HIHH", head[8:18])
+                if header_size < 18:
+                    return None
+                header = head + f.read(header_size - 18)
+                if len(header) < header_size:
+                    return None
+                stride = 8
+                pos = 18
+                for _ in range(var_count):
+                    pos += 16
+                    nlen = header[pos]; pos += 1
+                    pos += nlen
+                    pos += 1  # code
+                    stride += header[pos]; pos += 1
+                    pos += 4  # address
+                size = f.seek(0, os.SEEK_END)
+                tail = size - stride
+                if tail < header_size:
+                    return None
+                f.seek(tail)
+                data = f.read(8)
+                if len(data) < 8:
+                    return None
+                return struct.unpack("<d", data)[0]
+        except (OSError, IndexError, struct.error):
             return None
 
     def flush(self):

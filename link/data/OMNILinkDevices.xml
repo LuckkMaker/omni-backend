@@ -519,9 +519,9 @@
       <region start="0x08000000" length="0x100000" sector_size="0x800" page_size="0x400" is_boot_memory="true"/>
     </flash_regions>
   </device>
-  <device part_number="g32f401x8" source="builtin">
+  <device part_number="g32f401c8" source="builtin">
     <vendor>Geehy</vendor>
-    <display_name>G32F401x8</display_name>
+    <display_name>G32F401C8</display_name>
     <core>Cortex-M4F</core>
     <num_cores>1</num_cores>
     <flash_size>64</flash_size>
@@ -533,9 +533,177 @@
       <region start="0x08000000" length="0x10000" sector_size="0x200" page_size="0x400" is_boot_memory="true"/>
     </flash_regions>
   </device>
-  <device part_number="g32f463xc" source="builtin">
+  <device part_number="g32f401t8" source="builtin">
     <vendor>Geehy</vendor>
-    <display_name>G32F463xC</display_name>
+    <display_name>G32F401T8</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>64</flash_size>
+    <ram_size>16</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x10000" sector_size="0x200" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f401k8" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F401K8</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>64</flash_size>
+    <ram_size>16</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x10000" sector_size="0x200" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f462kc" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F462KC</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f462cc" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F462CC</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f462rc" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F462RC</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f463kc" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F463KC</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f463cc" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F463CC</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f463rc" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F463RC</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f464kc" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F464KC</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f464cc" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F464CC</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f464rc" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F464RC</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f464cf" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F464CF</display_name>
+    <core>Cortex-M4F</core>
+    <num_cores>1</num_cores>
+    <flash_size>256</flash_size>
+    <ram_size>128</ram_size>
+    <flash_base_address>0x08000000</flash_base_address>
+    <ram_base_address>0x20000000</ram_base_address>
+    <device_id_address>0xE0042000</device_id_address>
+    <flash_regions>
+      <region start="0x08000000" length="0x40000" sector_size="0x400" page_size="0x400" is_boot_memory="true"/>
+    </flash_regions>
+  </device>
+  <device part_number="g32f464rf" source="builtin">
+    <vendor>Geehy</vendor>
+    <display_name>G32F464RF</display_name>
     <core>Cortex-M4F</core>
     <num_cores>1</num_cores>
     <flash_size>256</flash_size>

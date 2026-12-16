@@ -293,6 +293,42 @@ def test_scan_aborts_after_consecutive_block_failures():
           f"count={res['failure_count']} n={len(res['failures'])}")
 
 
+def test_channel_name_sanitized():
+    print("[10] 通道名：残留控制块的 \\xff 垃圾不再透传给 UI")
+    # pyOCD 读不到 '\0' 时用 backslashreplace 解出的 512 字节垃圾
+    garbage = "\\xff" * 512
+    name, trusted = rb._channel_name(garbage)
+    check("垃圾名被清成空串", name == "", f"name={name[:40]!r}")
+    check("垃圾名被标记为不可信", trusted is False)
+    check("正常名保留", rb._channel_name("Terminal") == ("Terminal", True))
+    check("空名视为可信", rb._channel_name(None) == ("", True))
+    long_name = "C" * 100
+    name, trusted = rb._channel_name(long_name)
+    check("超长名截断", name == "C" * rb.RTT_CHANNEL_NAME_MAX, f"len={len(name)}")
+    check("超长名仍可信", trusted is True)
+    check("控制字符判为不可信", rb._channel_name("ab\x01cd")[1] is False)
+
+    class FakeCh:
+        def __init__(self, name, size):
+            self.name = name
+            self.size = size
+
+    class FakeCB:
+        up_channels = [FakeCh(garbage, 1024), FakeCh("", 0)]
+        down_channels = [FakeCh("Terminal", 16)]
+
+    up, down = rb.RTTBackend._channels_payload(FakeCB())
+    check("payload 的 up 名已清洗", up[0]["name"] == "" and up[0]["size"] == 1024, str(up))
+    check("payload 的 down 名保留", down[0]["name"] == "Terminal", str(down))
+    check("残留块被识别", rb.RTTBackend._is_stale_block(FakeCB()) is True)
+
+    class GoodCB:
+        up_channels = [FakeCh("Terminal", 1024), FakeCh("", 0)]
+        down_channels = [FakeCh("Terminal", 16)]
+
+    check("正常块不算残留", rb.RTTBackend._is_stale_block(GoodCB()) is False)
+
+
 def main():
     test_bounded_bisection()
     test_scan_skips_unreadable_region()
@@ -303,6 +339,7 @@ def main():
     test_poll_loop_not_resurrected()
     test_stop_does_not_wait_for_blocked_read()
     test_scan_aborts_after_consecutive_block_failures()
+    test_channel_name_sanitized()
 
     print()
     if failures:

@@ -15,6 +15,7 @@ import os
 import time
 import struct
 import array
+import base64
 import threading
 import logging
 from typing import Optional
@@ -23,6 +24,7 @@ from dataclasses import dataclass, field
 
 from core.pyocd_backend import backend
 from core.events import event_manager
+from core.probe_registry import probe_registry
 from core.session_recorder import SessionRecorder
 
 # 采样落盘目录（用户主目录下，跨重启持久化；历史无上限，全览/CSV 从磁盘读）
@@ -180,8 +182,8 @@ class MonitorBackend:
         self._pause_start: dict[str, float] = {}
         # uid -> 传输模式（"swd" 轮询 / "rtt" 同步）
         self._transport: dict[str, str] = {}
-        # uid -> RTT 模式下的 RTTControlBlock（直接持有，避免与 rtt_backend 的 poll loop 争抢）
-        self._rtt_cbs: dict[str, object] = {}
+        # uid -> RTT 模式是否由本模块启动了 RTT 会话（True 时停止采样需一并停止）
+        self._rtt_owned: dict[str, bool] = {}
         # uid -> 缓存的变量分组（排序+合并后的结构，避免每帧重复排序）
         self._vars_cache: dict[str, tuple] = {}
         # uid -> 变量列表版本号（add/remove 时递增，用于缓存失效）
@@ -210,18 +212,29 @@ class MonitorBackend:
                 - "rtt": RTT 同步模式（固件按节拍把采样数据写入 RTT up channel，
                   host 读取并解析数据帧）
         """
-        # 互斥检查：同一探针下 RTT 与 Monitor 不能同时运行
-        try:
-            from core.rtt_backend import rtt_backend
-            if rtt_backend.is_running(uid):
-                return {"success": False,
-                        "error": "RTT 正在运行，请先停止 RTT 再启动 Monitor 采样"}
-        except Exception:
-            pass
+        # 互斥检查：SWD 采样与 RTT 都会直接访问 target，不能同时运行；
+        # RTT 模式本身复用 rtt_backend 会话（共用上行 capture 环），不需要互斥。
+        if transport != "rtt":
+            try:
+                from core.rtt_backend import rtt_backend
+                if rtt_backend.is_running(uid):
+                    return {"success": False,
+                            "error": "RTT 正在运行，请先停止 RTT 再启动 Monitor 采样"}
+            except Exception:
+                pass
 
         session = backend._get_session(uid)
         if not session:
             return {"success": False, "error": "探针未连接"}
+        # 没有变量时不能"启动成功"：过去会返回 success 并显示运行中，但采样线程
+        # 没有任何变量可读，波形永远空白，用户只会以为监控坏了。
+        if not self._variables.get(uid):
+            return {"success": False, "error": "未添加监控变量，请先添加变量再启动采样"}
+
+        # 重启采样前先停旧会话（RTT 模式会一并停止旧的、由本模块启动的 RTT 会话）
+        with self._global_lock:
+            if uid in self._running and self._running[uid].is_set():
+                self._stop_internal(uid)
 
         # 兜底：确保内核处于运行状态。
         # connect() 使用 init_board=False，pyOCD 在 sess.open() 阶段会 halt 内核做
@@ -235,17 +248,32 @@ class MonitorBackend:
         except Exception as e:
             event_manager.log("warning", f"Monitor: 启动前 resume 内核失败（可能已在运行）: {e}")
 
-        with self._global_lock:
-            # 已在运行则先停止
-            if uid in self._running and self._running[uid].is_set():
-                self._stop_internal(uid)
+        # RTT 模式：同步确保 rtt_backend 会话就绪后再启动采样线程。
+        # 不能让采样线程异步启动：Flash 等操作会先检查 rtt_backend.is_running 再决定
+        # 是否停止 RTT，若检查时会话还没建好就会被漏掉，Flash 与 RTT 扫描并发访问
+        # 同一 target；同时启动失败也能直接返回错误，而不是留下"显示运行中但没采样"
+        # 的悬空状态。
+        rtt_owned = False
+        if transport == "rtt":
+            try:
+                from core.rtt_backend import rtt_backend
+                already = rtt_backend.is_running(uid)
+                result = rtt_backend.start(uid)
+            except Exception as e:
+                return {"success": False, "error": f"RTT 启动失败: {e}"}
+            if not result.get("success"):
+                return {"success": False,
+                        "error": result.get("error") or "RTT 启动失败"}
+            rtt_owned = not already
 
+        with self._global_lock:
             self._rate_hz[uid] = rate_hz
             self._actual_rate_hz[uid] = 0.0
             self._sample_counter[uid] = 0
             self._sample_counter_time[uid] = time.perf_counter()
             self._ring_buffers[uid] = RingBuffer(max_points)
             self._transport[uid] = transport
+            self._rtt_owned[uid] = rtt_owned
             # 新采样会话：重置流水线降级标志，给流水线读取一次机会
             self._pipeline_disabled.pop(uid, None)
             # 清空 CSW 缓存：确保新会话首帧重写 CSW（其他探针受影响也仅多写一次，无害）
@@ -327,14 +355,8 @@ class MonitorBackend:
         self._pause_start.pop(uid, None)
         self._transport.pop(uid, None)
         # 保留 ring_buffer 供回看，直到下次 start 或探针断开
-        # RTT 模式：线程退出后兜底清理控制块（正常退出时线程已在 finally 清理）
-        cb = self._rtt_cbs.pop(uid, None)
-        if cb is not None:
-            try:
-                if hasattr(cb, "stop"):
-                    cb.stop()
-            except Exception:
-                pass
+        # RTT 模式：线程退出时已停止本模块启动的 RTT 会话（复用他人会话则保留）
+        self._rtt_owned.pop(uid, None)
 
     def pause(self, uid: str):
         """暂停采样（Flash/Commander 操作前调用）
@@ -405,6 +427,10 @@ class MonitorBackend:
         paused = self._paused.get(uid)
         return paused is not None and not paused.is_set()
 
+    def get_transport(self, uid: str) -> Optional[str]:
+        """当前采样传输模式（"swd" / "rtt"）；未在采样返回 None。"""
+        return self._transport.get(uid)
+
     # ── 目标设备控制（Run/Halt/Reset）─────────────────────────
     # 直接操作 session.target，不暂停采样线程。
     # Run/Halt/Reset 是毫秒级操作，采样线程的 SWD 读取有错误恢复机制，
@@ -417,6 +443,7 @@ class MonitorBackend:
             return {"success": False, "error": "探针未连接"}
         try:
             session.target.resume()
+            probe_registry.clear_halt(uid)
             event_manager.log("info", f"Monitor: 目标内核已运行 (run)")
             return {"success": True, "state": "running"}
         except Exception as e:
@@ -430,6 +457,7 @@ class MonitorBackend:
             return {"success": False, "error": "探针未连接"}
         try:
             session.target.halt()
+            probe_registry.acquire_halt(uid, "monitor")
             event_manager.log("info", f"Monitor: 目标内核已暂停 (halt)")
             return {"success": True, "state": "halted"}
         except Exception as e:
@@ -449,10 +477,12 @@ class MonitorBackend:
             if run:
                 session.target.reset(reset_type=None)
                 session.target.resume()
+                probe_registry.clear_halt(uid)
             else:
                 # reset() 在部分目标上会复位后自动运行；--no-run 必须显式 halt，
                 # 否则状态与返回值（halted）不一致。
                 session.target.reset_and_halt()
+                probe_registry.acquire_halt(uid, "monitor")
             event_manager.log("info",
                               f"Monitor: 目标已复位 (reset, run={run})")
             state = "running" if run else "halted"
@@ -493,6 +523,8 @@ class MonitorBackend:
         consecutive_errors = 0
         pending_samples: list = []  # 批量推送缓冲
         last_t_ms = 0.0  # 上一个采样点时间戳，确保严格单调递增（uPlot 要求）
+        last_state_check = 0.0
+        last_halted = False
 
         while True:
             running = self._running.get(uid)
@@ -509,6 +541,51 @@ class MonitorBackend:
                 break
 
             t0 = time.perf_counter()
+
+            # 内核暂停时变量值不会变化（波形是一条直线），但此前没有任何提示，
+            # 用户会以为 Monitor 坏了。这里每秒探测一次内核状态，只在状态切换时
+            # 提示一次：暂停 → 警告；恢复运行 → 信息。
+            if t0 - last_state_check >= 1.0:
+                last_state_check = t0
+                halted = False
+                try:
+                    sess = backend._get_session(uid)
+                    halted = bool(sess is not None and sess.target.is_halted())
+                except Exception:
+                    halted = False
+                if halted and not last_halted:
+                    # 区分「哪个子系统主动暂停」与「目标自行停下」：前者是 Zone/RTT/CLI
+                    # 的用户操作，后者多为断点命中 / 复位 / Flash 操作，提示语需要不同。
+                    owners: set[str] = set()
+                    pc_text = ""
+                    try:
+                        owners = probe_registry.halted_by(uid)
+                    except Exception:
+                        pass
+                    try:
+                        sess2 = backend._get_session(uid)
+                        if sess2 is not None:
+                            pc = int(sess2.target.selected_core_or_raise.read_core_register("pc")) & ~1
+                            pc_text = f" PC=0x{pc:08x}"
+                    except Exception:
+                        pass
+                    if owners:
+                        who = "/".join(sorted(owners))
+                        message = (f"目标内核被 {who} 暂停，采样值不会变化。"
+                                   f"请恢复运行后继续观测。")
+                    else:
+                        message = ("目标内核已暂停（非 Monitor 主动暂停），采样值不会变化。"
+                                   "可能命中断点 / 刚做过复位或 Flash 操作，请点击 Run 恢复运行。")
+                    event_manager.log(
+                        "warning",
+                        f"Monitor: 目标内核已暂停{pc_text}，采样值不会变化 "
+                        f"(owners={sorted(owners) or 'none'}, probe {uid[:16]})",
+                    )
+                    event_manager.emit("monitor.warning", {"uid": uid, "message": message})
+                elif last_halted and not halted:
+                    event_manager.log(
+                        "info", f"Monitor: 目标内核已恢复运行 (probe {uid[:16]})")
+                last_halted = halted
 
             # 暂停状态：跳过采样但保持线程存活
             paused = self._paused.get(uid)
@@ -879,10 +956,12 @@ class MonitorBackend:
         """
         # 按变量 id 序列分组（同一批次内变量增删时拆批，保证子批次内 ids 一致）
         sub_batches: list = []  # [{ids, samples}]
-        cur_ids: tuple = ()
+        cur_ids: tuple | None = None
         for s in samples:
             ids = tuple(v["id"] for v in s["values"])
-            if ids != cur_ids:
+            # 不能用空 tuple 当"初始值"：values 为空的采样点（如变量表为空时）
+            # 会与初始值相等而跳过建批，随后 sub_batches[-1] 越界。
+            if cur_ids is None or ids != cur_ids:
                 sub_batches.append({"ids": ids, "samples": []})
                 cur_ids = ids
             sub_batches[-1]["samples"].append(s)
@@ -900,7 +979,7 @@ class MonitorBackend:
     # ── RTT 同步采样循环 ──────────────────────────────────────
 
     def _rtt_sample_loop(self, uid: str):
-        """RTT 同步模式采样线程
+        """RTT 同步模式采样线程（数据源：rtt_backend 的上行 capture 环）
 
         固件侧集成 SEGGER_RTT，按采样节拍把采样数据写入 RTT up channel 0，
         host 侧读取原始字节流并按帧格式解析为 SamplePoint，推 RingBuffer + emit。
@@ -917,85 +996,33 @@ class MonitorBackend:
         变量 id 映射：RTT 模式下用 variables 列表顺序作为 id (0,1,2...)，
         解析时映射回 MonitoredVariable.id。
 
-        设计说明（为何不直接调用 rtt_backend.start）：
-          1. rtt_backend.start 内部有 monitor_backend.is_running 互斥检查，
-             monitor 自身启动 RTT 会触发互斥导致失败；
-          2. rtt_backend.start 会启动 _poll_loop 消费式读取所有 up channel 并
-             emit rtt.data 事件，与本线程读取 up channel 0 会争抢数据
-             （RTT 读取是消费式的，双读会导致帧被拆散）；
-          3. 事件系统（core/events.py）仅有 emit 广播，无订阅机制，无法让
-             monitor 监听 rtt.data。
-        因此 RTT 模式直接使用 pyOCD 的 RTTControlBlock（底层 RTT API），
-        仍通过 rtt_backend.is_running 做互斥协调（start 入口已检查）。
+        数据通路：本线程不再自己搜索控制块/直读通道，而是启动（或复用）
+        ``rtt_backend`` 会话，按 seq 游标从共享 capture 环读取 channel 0：
+
+        - RTT 读取只有一个消费者（rtt_backend 轮询线程），不会双读把帧拆散；
+        - Monitor 与 RTT 页面可以同时查看同一份数据；
+        - 控制块搜索、复位恢复、固件切换检测全部复用 RTT 侧已有逻辑。
         """
-        cb = None
+        from core.rtt_backend import rtt_backend
+
+        # 会话由 start() 同步建立：True=本模块启动（停止采样时一并停止），
+        # False=复用 RTT 页面/CLI 已有会话（停止采样后保持运行）。
+        owned = bool(self._rtt_owned.get(uid, False))
+        # 帧解析缓冲：不完整帧缓存剩余字节等下一批
+        buf = bytearray()
+        pending_samples: list = []
+        # 复用已有会话时从当前末尾开始，避免把历史日志当成本次采样帧重放
+        cursor = 0 if owned else int(
+            rtt_backend.get_capture_stats(uid).get("next_seq") or 0)
         try:
-            session = backend._get_session(uid)
-            if not session:
+            if not backend._get_session(uid):
                 event_manager.emit("monitor.error",
                                    {"uid": uid, "error": "探针未连接"})
                 return
-            target = session.target
 
-            # 搜索 RTT 控制块：遍历所有 RAM region（对标 rtt_backend/J-Link RTT Viewer）
-            ram_regions = []
-            try:
-                from pyocd.core.memory_map import MemoryType
-                mem_map = target.get_memory_map()
-                ram_regions = list(mem_map.iter_matching_regions(type=MemoryType.RAM))
-            except Exception as e:
-                logger.warning(f"Monitor RTT: 获取 RAM region 失败: {e}")
-
-            try:
-                from pyocd.debug.rtt import RTTControlBlock
-            except Exception as e:
-                event_manager.emit("monitor.error",
-                                   {"uid": uid, "error": f"pyOCD RTT 模块不可用: {e}"})
-                return
-
-            # halt 目标后搜索控制块（对标 rtt_backend.start 的流程）
-            try:
-                target.halt()
-            except Exception:
-                pass
-
-            for r in ram_regions:
-                try:
-                    cb_obj = RTTControlBlock.from_target(
-                        target, address=r.start, size=r.length)
-                    cb_obj.start()
-                    if len(cb_obj.up_channels) > 0:
-                        cb = cb_obj
-                        event_manager.log(
-                            "info",
-                            f"Monitor RTT: 控制块找到 @0x{r.start:08X}, "
-                            f"{len(cb.up_channels)} up channels")
-                        break
-                except Exception:
-                    continue
-
-            # 搜索完成后恢复目标运行，使固件可写 RTT 缓冲区
-            try:
-                target.resume()
-            except Exception:
-                pass
-
-            if cb is None or len(cb.up_channels) == 0:
-                event_manager.emit(
-                    "monitor.error",
-                    {"uid": uid,
-                     "error": "RTT 控制块未找到，请确认固件已集成 SEGGER_RTT 并已初始化"})
-                return
-
-            up_ch = cb.up_channels[0]
-            with self._global_lock:
-                self._rtt_cbs[uid] = cb
-
-            event_manager.log("info", "Monitor RTT: 开始采样 (up channel 0)")
-
-            # 帧解析缓冲：不完整帧缓存剩余字节等下一批
-            buf = bytearray()
-            pending_samples: list = []
+            event_manager.log(
+                "info",
+                f"Monitor RTT: 开始采样 (up channel 0, owned={owned})")
 
             while True:
                 running = self._running.get(uid)
@@ -1012,21 +1039,40 @@ class MonitorBackend:
                     time.sleep(0.02)
                     continue
 
-                # 读取 up channel 0 原始字节
-                try:
-                    data = up_ch.read()
-                except Exception as e:
-                    logger.debug(f"Monitor RTT read error: {e}")
-                    data = None
+                res = rtt_backend.read_capture(uid, since=cursor, channel=0)
+                if not res.get("success"):
+                    # capture 已被清理（断开/重启），采样无法继续
+                    running.clear()
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "rtt_stopped"})
+                    break
 
-                if data:
-                    buf.extend(data)
+                for chunk in res.get("chunks") or []:
+                    try:
+                        buf.extend(base64.b64decode(chunk.get("data") or ""))
+                    except Exception:
+                        continue
+                if buf:
                     self._parse_rtt_frames(uid, buf, pending_samples)
+                cursor = int(res.get("cursor") or cursor)
+
+                if res.get("lost"):
+                    event_manager.log(
+                        "warning",
+                        f"Monitor RTT: 上行缓存已覆盖部分数据 "
+                        f"（dropped={res.get('dropped_bytes')}B），采样时间轴可能不连续")
 
                 # 批量推送，降低 WS 消息数
                 if len(pending_samples) >= PUSH_BATCH:
                     self._emit_samples(uid, pending_samples)
                     pending_samples.clear()
+
+                if not res.get("running"):
+                    # 其它模块停止了 RTT（如 Flash 前置停止）：采样无法继续
+                    running.clear()
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "rtt_stopped"})
+                    break
 
                 time.sleep(0.01)
 
@@ -1040,17 +1086,20 @@ class MonitorBackend:
                               f"Monitor RTT: 采样线程退出 (probe {uid[:16]})")
         except Exception as e:
             logger.exception("Monitor RTT sample loop failed")
+            # 线程异常退出后状态必须回到"未运行"，否则 /monitor/status 会一直显示
+            # running 而实际没有采样（Flash 也检测不到可停止的 RTT 会话）。
+            running_evt = self._running.get(uid)
+            if running_evt is not None:
+                running_evt.clear()
             event_manager.emit("monitor.error", {"uid": uid, "error": str(e)})
         finally:
-            # 清理 RTT 控制块
-            if cb is not None:
+            # 只停止本线程启动的 RTT 会话；复用他人会话时保持原样
+            if owned:
                 try:
-                    if hasattr(cb, "stop"):
-                        cb.stop()
+                    rtt_backend.stop(uid, "monitor")
                 except Exception:
                     pass
-            with self._global_lock:
-                self._rtt_cbs.pop(uid, None)
+            self._rtt_owned.pop(uid, None)
             # 落盘文件 flush + 关闭（文件保留供历史读取/CSV 导出）
             rec = self._recorders.get(uid)
             if rec is not None:
@@ -1797,10 +1846,15 @@ class MonitorBackend:
         }
 
     def _latest_t_ms(self, uid: str):
+        # 落盘器给了 None（还没落盘/落盘失败/文件被外部改动）时要继续回退到
+        # RingBuffer，否则 latest_t_ms 会一直是 null——CLI `monitor read --follow`
+        # 的默认游标就没有依据。
         rec = self._recorders.get(uid)
         if rec is not None:
             try:
-                return rec.latest_t_ms()
+                t = rec.latest_t_ms()
+                if t is not None:
+                    return t
             except Exception:
                 pass
         rb = self._ring_buffers.get(uid)
@@ -1814,7 +1868,8 @@ class MonitorBackend:
 
     def on_probe_disconnected(self, uid: str):
         """探针断开时调用，清理 Monitor 会话"""
-        if uid in self._running or uid in self._variables:
+        # 只清理运行态；变量列表要留给重连后的下一次启动（见下方说明）
+        if uid in self._running:
             self.stop(uid)
         # 清理 ELF 与 DWARF 缓存
         f = self._elf_files.pop(uid, None)
@@ -1826,19 +1881,24 @@ class MonitorBackend:
         self._elf_decoders.pop(uid, None)
         self._dwarf_info.pop(uid, None)
         self._dwarf_cache.pop(uid, None)
-        # 清理 RTT 模式残留的控制块（兜底）
-        cb = self._rtt_cbs.pop(uid, None)
-        if cb is not None:
+        # 释放落盘文件句柄（文件保留在磁盘上，历史/CSV 仍可读取）。不断连就一直
+        # 占着句柄，探针拔掉后 backend 也不再驱动这个会话，属于纯泄漏。
+        rec = self._recorders.get(uid)
+        if rec is not None:
             try:
-                if hasattr(cb, "stop"):
-                    cb.stop()
+                rec.close()
             except Exception:
                 pass
+        # RTT 会话由 probe_registry.teardown → rtt_backend.cleanup_probe 统一停止，
+        # 这里只清理归属标记（停止采样时线程已处理过自己启动的会话）。
+        self._rtt_owned.pop(uid, None)
         self._transport.pop(uid, None)
         self._transport_type.pop(uid, None)  # 探针断开后清除传输类型缓存，重连时重新检测
         self._pipeline_disabled.pop(uid, None)  # 同步清除流水线降级标志
-        self._variables.pop(uid, None)
         self._ring_buffers.pop(uid, None)
+        # 变量列表保留：它只是 (名称/地址/类型) 元数据，重连后前端仍显示着同一批
+        # 变量。这里清掉会导致"重连后点启动没有任何波形"（后端拿着空变量列表
+        # 启动采样却不报错）。变量 id 也必须保持稳定，否则前端通道与波形对不上。
 
     def cleanup_all(self):
         """清理所有 Monitor 会话（应用退出时调用）"""
@@ -1853,14 +1913,7 @@ class MonitorBackend:
         self._elf_decoders.clear()
         self._dwarf_info.clear()
         self._dwarf_cache.clear()
-        # 兜底清理 RTT 控制块
-        for cb in self._rtt_cbs.values():
-            try:
-                if hasattr(cb, "stop"):
-                    cb.stop()
-            except Exception:
-                pass
-        self._rtt_cbs.clear()
+        self._rtt_owned.clear()
         self._transport.clear()
         # 关闭并释放所有落盘器（会话文件保留在磁盘）
         for rec in self._recorders.values():

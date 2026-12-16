@@ -29,7 +29,7 @@ from core.core_peripherals import (
 from core.elf_backend import elf_backend, detect_source_encoding, read_source_text
 from core.peripheral_backend import peripheral_backend
 from core.pyocd_backend import backend, register_session_closed
-from core.rtt_backend import rtt_backend
+from core.probe_registry import probe_registry
 from core.soft_bp import (
     install_handler as _softbp_install,
     uninstall_handler as _softbp_uninstall,
@@ -77,14 +77,19 @@ def _raise_if_failed(result: dict, fallback: str, status_code: int = 400) -> Non
 
 
 def _mark_target_halted(uid: str, halted: bool) -> None:
-    """把 Zone 侧的暂停/运行同步给 RTT 轮询线程。
+    """把 Zone 侧的暂停/运行登记到探针的 halt owner 集合。
 
     RTT 轮询每 3s 会把“非用户暂停”的 halted 目标自动 resume（用于从硬件复位
-    的 reset-catch 中恢复）。Zone/CLI 的 halt 不走 rtt_backend.halt_target，
-    不同步的话目标会在 halt 后又被自动跑起来，导致随后读寄存器偶发失败。
+    的 reset-catch 中恢复）。Zone/CLI 的 halt/run 不走 rtt_backend.halt_target，
+    必须在这里登记/清除归属，否则 halt 之后目标又会被自动跑起来，导致随后读
+    寄存器偶发失败。运行态直接清空全部归属：恢复动作已改变硬件状态，其它模块
+    此前的暂停主张一并失效。
     """
     try:
-        rtt_backend.set_user_halted(uid, halted)
+        if halted:
+            probe_registry.acquire_halt(uid, "zone")
+        else:
+            probe_registry.clear_halt(uid)
     except Exception:
         pass
 
@@ -363,6 +368,7 @@ async def zone_reset(uid: str, req: ResetRequest = ResetRequest()):
                 with monitor_backend.pause_during(uid):
                     result = await asyncio.to_thread(commander_backend.execute, uid, "reset halt")
                 _raise_if_failed(result, "复位失败")
+                probe_registry.reset(uid, "zone")
                 _mark_target_halted(uid, True)
                 return {"success": True, "mode": mode, "symbol": None, "address": None}
 
@@ -377,6 +383,7 @@ async def zone_reset(uid: str, req: ResetRequest = ResetRequest()):
                 # run：复位后继续运行
                 result = await asyncio.to_thread(commander_backend.execute, uid, "reset")
             _raise_if_failed(result, "复位失败")
+            probe_registry.reset(uid, "zone")
 
             # 复位会经 reset-catch（VECTOR_CATCH）清除目标上已武装的全部断点并禁用 FPB
             # （见 pyocd BreakpointManager._pre/_post_reset_catch_handler）。复位后需

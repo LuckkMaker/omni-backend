@@ -818,10 +818,18 @@ class DAPAccessCMSISDAP(DAPAccessIntf):
         assert self._interface is not None
         if not self._is_open:
             return
-        self.flush()
-        self._interface.close()
-        self._is_open = False
-        self._crnt_cmd = _Command(0)
+        try:
+            # flush 会与设备交互，探针已拔出/USB 出错时会抛异常。
+            # 旧实现让异常直接冒出去，_interface.close() 永远不执行，USB 句柄
+            # 泄漏在进程里，之后所有 open() 都报设备被占用（already open）。
+            self.flush()
+        except Exception:
+            pass
+        try:
+            self._interface.close()
+        finally:
+            self._is_open = False
+            self._crnt_cmd = _Command(0)
 
     def get_unique_id(self):
         return self._unique_id
