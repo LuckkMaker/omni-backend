@@ -257,3 +257,22 @@ async def get_status(connection_id: str = Query(default="", description="连接�
     if connection_id:
         return serial_manager.get_status(connection_id)
     return {"instances": serial_manager.get_all_status()}
+
+
+# ── 清空接收缓冲 ──────────────────────────────────────────
+
+class SerialClearRequest(BaseModel):
+    """清空接收缓冲请求"""
+    connection_id: str = Field("cli", description="连接实例 ID")
+
+
+@router.post("/clear")
+async def clear_capture(req: SerialClearRequest):
+    """清空接收缓冲（丢弃已缓存的接收数据，seq 不重置）。
+
+    为什么放在后端：环形缓存（默认 1 MiB）与 seq 都在后端进程里，CLI 只推自己的
+    游标不会释放这 1 MiB，`serial status` 的 `buffered_bytes` 也不会降，GUI 串口页
+    同样读得到这段历史。清空后 ``oldest_seq == next_seq``，落后游标的读端会收到
+    ``lost`` 并读到空数据（表示「这段被明确丢弃」），不会被误判成后端重启。
+    """
+    return await asyncio.to_thread(serial_manager.clear_capture, req.connection_id)

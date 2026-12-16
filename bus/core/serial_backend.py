@@ -405,6 +405,12 @@ class SerialBackend:
         })
         return result
 
+    def clear_capture(self) -> dict:
+        """清空接收缓冲（丢掉已缓存的数据，seq 不重置）。"""
+        result = self._capture.clear()
+        result.update({"success": True, "connection_id": self.connection_id})
+        return result
+
     # ── 接收数据录制（后端落盘，保证字节流 100% 完整） ──────────
 
     def recording_status(self) -> dict:
@@ -658,6 +664,25 @@ class SerialManager:
                          f"（或 POST /api/serial/open）",
             }
         return backend.read_capture(since=since, max_bytes=max_bytes)
+
+    def clear_capture(self, connection_id: str) -> dict:
+        """清空指定实例的接收缓冲。
+
+        未创建过的实例按"没有可清的数据"处理（返回 0 字节），而不是报错：clear 是
+        幂等的复位操作，开串口前先清一次也应该成功。
+        """
+        with self._lock:
+            backend = self._backends.get(connection_id)
+        if backend is None:
+            return {
+                "success": True,
+                "connection_id": connection_id,
+                "cleared_bytes": 0,
+                "cleared_chunks": 0,
+                "oldest_seq": 0,
+                "next_seq": 0,
+            }
+        return backend.clear_capture()
 
     def send(self, connection_id: str, data: bytes) -> dict:
         """向指定串口实例发送数据"""

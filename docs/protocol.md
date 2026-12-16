@@ -79,6 +79,9 @@ CLI 不订阅 WebSocket（零第三方依赖），所有流式数据都用"后�
 - 现有实现：`omni rtt read --follow`（`link/core/rtt_backend.py::read_capture`）与
   `omni serial read --follow`（`bus/core/serial_capture.py`，另有 `POST /api/serial/read`
   同步等读：`timeout_ms` 内等首批数据，供 AT 命令式交互）；`net` 沿用同一契约。
+- `POST /api/serial/clear`（bus ≥ 0.4.0）清空接收缓冲：`{connection_id}` →
+  `{cleared_bytes, cleared_chunks, oldest_seq, next_seq}`。seq 不重置（避免其它客户端误判
+  `session_reset`）；清空后落后游标的读端得到 `lost=true` + 空数据。
 
 ## 5. 错误约定
 

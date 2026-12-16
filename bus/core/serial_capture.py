@@ -153,3 +153,27 @@ class SerialCapture:
                 for c in selected
             ],
         }
+
+    def clear(self) -> dict:
+        """丢弃缓存中已接收的数据，seq **不重置**。
+
+        seq 保持单调是刻意的：GUI 串口页/其它 CLI 进程手里可能还留着旧游标，
+        重置序号会让他们把新数据误判成 ``session_reset``。清空后缓存为空，
+        ``oldest_seq == next_seq``，落后游标的读端会拿到 ``lost`` + 空数据，
+        正好表达「这段数据被明确丢弃了」。
+
+        Returns:
+            {cleared_bytes, cleared_chunks, oldest_seq, next_seq}
+        """
+        with self._lock:
+            cleared_bytes = self._bytes
+            cleared_chunks = len(self._chunks)
+            self._chunks.clear()
+            self._bytes = 0
+            next_seq = self._next_seq
+        return {
+            "cleared_bytes": cleared_bytes,
+            "cleared_chunks": cleared_chunks,
+            "oldest_seq": next_seq,
+            "next_seq": next_seq,
+        }

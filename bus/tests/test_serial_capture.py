@@ -162,6 +162,31 @@ def test_thread_safety_smoke():
           str(final))
 
 
+def test_clear():
+    print("[8] clear：丢数据但不重置 seq")
+    cap = SerialCapture()
+    cap.append(b"OLD1")
+    cap.append(b"OLD2")
+    old_next = cap.stats()["next_seq"]
+
+    result = cap.clear()
+    check("返回清掉的字节数", result["cleared_bytes"] == 8, str(result))
+    check("返回清掉的批数", result["cleared_chunks"] == 2, str(result))
+    check("next_seq 不重置", result["next_seq"] == old_next, str(result))
+    check("缓存已空", cap.stats()["buffered_bytes"] == 0 and cap.read()["chunks"] == [])
+    check("oldest_seq == next_seq（空缓存的自然语义）",
+          result["oldest_seq"] == result["next_seq"])
+
+    # 清空后新数据继续按 seq 递增，旧游标拿到 lost + 空数据而不是 session_reset
+    cap.append(b"NEW")
+    r = cap.read(since=1)
+    check("旧游标读到新数据", _join(r) == b"NEW", repr(_join(r)))
+    check("旧游标不会被判成 session_reset", not r["session_reset"])
+    r_old = cap.read(since=old_next)
+    check("贴着旧末尾的游标不报 session_reset", not r_old["session_reset"], str(r_old))
+    check("再 clear 空缓存是幂等的", cap.clear()["cleared_bytes"] == 3)
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -175,6 +200,7 @@ def main() -> int:
     test_session_reset()
     test_empty_and_stats()
     test_thread_safety_smoke()
+    test_clear()
     print()
     if failures:
         print(f"FAILED: {len(failures)} 项")
