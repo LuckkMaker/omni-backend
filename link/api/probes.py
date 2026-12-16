@@ -245,6 +245,7 @@ async def get_probe_status(uid: str):
         "uid": uid,
         "state": state.value,
         "target": target.to_dict() if target else None,
+        "error": backend.get_session_error(uid),
     }
 
 

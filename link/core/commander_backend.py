@@ -14,7 +14,7 @@ import threading
 import logging
 from typing import Optional
 
-from core.pyocd_backend import backend
+from core.pyocd_backend import backend, is_link_fault, link_fault_hint
 from core.events import event_manager
 from core.command_examples import COMMAND_EXAMPLES
 
@@ -431,6 +431,13 @@ class CommanderBackend:
                 # 如果错误消息为空，用异常类型名替代
                 if not error_msg:
                     error_msg = f"{exc_type}"
+
+                # USB 链路失效：把会话标成 error（probe list 不再骗人），并在错误里
+                # 直接给出恢复命令。只报 "[Errno 5] Input/Output Error" 时用户只会
+                # 去重启后端/重新插拔，其实 force 重连就能恢复（实机报告 2026-12-16）。
+                if is_link_fault(e):
+                    backend.mark_link_fault(uid, e)
+                    error_msg = f"{error_msg}（{link_fault_hint(uid)}）"
 
                 logger.warning(f"Command '{command}' failed: {exc_type}: {error_msg}")
                 return {

@@ -33,6 +33,39 @@ REMOVAL_GRACE_POLLS = 2
 # 等待上限（core/jlink_lock.py）保护，不会无限挂起。
 CONNECT_INFLIGHT_TTL = 45.0
 
+#: USB 链路失效（底层 I/O 错误）的错误特征。
+#:
+#: pyusb 在 Windows 上把断链报成 ``OSError: [Errno 5] Input/Output Error``，而
+#: 此时 pyOCD 的 session 对象仍然 ``is_open``，所以 ``session_healthy()`` 和状态
+#: 枚举都发现不了；结果是 ``probe list`` 一直显示 connected，每条读写命令都重复
+#: 报同一个 I/O 错误，只能靠重启后端或重新插拔恢复（实机报告 2026-12-16）。
+LINK_FAULT_MARKERS = (
+    "input/output error",
+    "usberror",
+    "libusb_error",
+    "no such device",
+    "device not configured",
+    "broken pipe",
+)
+
+
+def is_link_fault(exc: BaseException) -> bool:
+    """异常是否表示探针 USB 链路已失效（而不是目标/参数/算法错误）。"""
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) == 5:
+        return True
+    text = str(exc).lower()
+    return any(marker in text for marker in LINK_FAULT_MARKERS)
+
+
+def link_fault_hint(probe_uid: str | None = None) -> str:
+    """链路失效后的可执行提示：原地 force 重连即可恢复，不必重启后端或拔插。"""
+    uid = probe_uid or "<uid>"
+    return (
+        "探针 USB 链路已失效（底层 I/O 错误），当前会话不可用。"
+        f"执行 `omni probe connect {uid} -t <目标型号> --force` 原地重连即可恢复，"
+        "无需重启后端或重新插拔探针。"
+    )
+
 
 class ProbeState(Enum):
     """探针连接状态"""
@@ -135,17 +168,25 @@ class PyOCDBackend(BackendInterface):
                 return True
             return False
 
-    @staticmethod
-    def _flash_error(phase: str, exc: Exception, elapsed_ms: int, detail: str = "") -> str:
+    def _flash_error(self, phase: str, exc: Exception, elapsed_ms: int,
+                     detail: str = "", probe_uid: str | None = None) -> str:
         """把 pyOCD 的笼统异常包装成可定位的错误文本（实机报告 P3-3）。
 
         pyOCD 的 FlashLoader 在算法超时/目标掉电时会抛 "Unspecified error."，
         没有地址和阶段信息，CLI 只能看到一句无意义的话。这里补上阶段、对象与耗时，
         并针对最常见的笼统错误给出排查方向。
+
+        USB 链路失效（``[Errno 5]``）单独处理：它不是 Flash 算法问题，重试也不会
+        成功，必须 force 重连；顺带把会话状态标成 error，让 ``probe list`` 不再
+        继续显示 connected。
         """
         msg = str(exc).strip() or type(exc).__name__
         hint = ""
-        if msg.rstrip(".").strip().lower() == "unspecified error":
+        if is_link_fault(exc):
+            if probe_uid:
+                self.mark_link_fault(probe_uid, exc)
+            hint = f"（{link_fault_hint(probe_uid)}）"
+        elif msg.rstrip(".").strip().lower() == "unspecified error":
             hint = ("（pyOCD/Flash 算法未给出更多细节；请检查目标供电、SWD 频率与 Flash 算法是否匹配，"
                     "并查看后端日志 .backend.log）")
         ctx = f"，{detail}" if detail else ""
@@ -235,6 +276,9 @@ class PyOCDBackend(BackendInterface):
                     **p.__dict__,
                     "state": state,
                     "target": target.to_dict() if target else None,
+                    # 失败原因（含 USB 链路失效的恢复提示）：没有它，列表只能显示
+                    # "error" 而说不出为什么、该怎么恢复。
+                    "error": session.error if session else None,
                 })
         return result
 
@@ -1068,6 +1112,28 @@ class PyOCDBackend(BackendInterface):
             session_info = self._sessions.get(probe_uid)
             return session_info.error if session_info else None
 
+    def mark_link_fault(self, probe_uid: str, error: BaseException | str) -> bool:
+        """USB 链路失效时把会话标成 ERROR（只改状态与原因，不关会话）。
+
+        为什么需要单独标记：断链后 pyOCD 的 session 仍然 ``is_open``，状态枚举与
+        ``session_healthy()`` 都看不出问题，``probe list`` 会继续显示 connected，
+        用户只能靠每条命令重复报 I/O 错误来发现（实机报告 2026-12-16）。标记为
+        ERROR 后，后续命令快速失败，``probe connect --force`` 走既有流程关闭旧会话
+        并重建（``_connect_impl`` 无条件关闭 old_session），无需重启后端。
+
+        不在这里 close 会话：错误路径上做原生 USB 关闭可能再卡住一次，交给重连处理。
+        """
+        text = str(error).strip() or type(error).__name__
+        message = f"{text}（{link_fault_hint(probe_uid)}）"
+        with self._lock:
+            session_info = self._sessions.get(probe_uid)
+            if session_info is None or session_info.state == ProbeState.ERROR:
+                return False
+            self._set_session_state(session_info, ProbeState.ERROR, "usb link fault")
+            session_info.error = message
+        event_manager.log("error", f"USB link fault on {probe_uid[:16]}: {text}")
+        return True
+
     def get_pending_target(self) -> str | None:
         """连接时使用的默认目标型号（由 set_target 记录）。"""
         return self._pending_target
@@ -1535,7 +1601,7 @@ class PyOCDBackend(BackendInterface):
         except Exception as e:
             logger.exception("Erase failed")
             failed_ms = int((time.time() - start_time) * 1000)
-            error_text = self._flash_error("擦除", e, failed_ms)
+            error_text = self._flash_error("擦除", e, failed_ms, probe_uid=probe_uid)
             event_manager.log("error", error_text)
             return FlashResult(
                 success=False,
@@ -1717,7 +1783,7 @@ class PyOCDBackend(BackendInterface):
             logger.exception("Programming failed")
             failed_ms = int((time.time() - start_time) * 1000)
             detail = os.path.basename(file_path) if file_path else "内存数据"
-            error_text = self._flash_error("烧录", e, failed_ms, detail)
+            error_text = self._flash_error("烧录", e, failed_ms, detail, probe_uid=probe_uid)
             event_manager.log("error", error_text)
             return FlashResult(
                 success=False,
@@ -1866,7 +1932,7 @@ class PyOCDBackend(BackendInterface):
             logger.exception("Verify failed")
             failed_ms = int((time.time() - start_time) * 1000)
             detail = os.path.basename(file_path) if file_path else "内存数据"
-            error_text = self._flash_error("校验", e, failed_ms, detail)
+            error_text = self._flash_error("校验", e, failed_ms, detail, probe_uid=probe_uid)
             event_manager.log("error", error_text)
             return FlashResult(success=False, error=error_text, duration_ms=failed_ms)
 
@@ -2002,7 +2068,7 @@ class PyOCDBackend(BackendInterface):
         except Exception as e:
             logger.exception("Compare failed")
             failed_ms = int((time.time() - start_time) * 1000)
-            error_text = self._flash_error("对比", e, failed_ms, os.path.basename(file_path))
+            error_text = self._flash_error("对比", e, failed_ms, os.path.basename(file_path), probe_uid=probe_uid)
             event_manager.log("error", error_text)
             return {"success": False, "error": error_text, "duration_ms": failed_ms}
 
@@ -2203,7 +2269,7 @@ class PyOCDBackend(BackendInterface):
         except Exception as e:
             logger.exception("Fill memory failed")
             failed_ms = int((time.time() - start_time) * 1000)
-            error_text = self._flash_error("填充", e, failed_ms)
+            error_text = self._flash_error("填充", e, failed_ms, probe_uid=probe_uid)
             event_manager.log("error", error_text)
             return FlashResult(success=False, error=error_text, duration_ms=failed_ms)
 
