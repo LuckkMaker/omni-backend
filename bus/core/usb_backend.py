@@ -1226,6 +1226,12 @@ class UsbCaptureManager:
         min_length = filters.get("minLength")
         if min_length is not None and row.length < int(min_length):
             return False
+        from_ts = filters.get("fromTs")
+        if from_ts is not None and row.ts < float(from_ts):
+            return False
+        to_ts = filters.get("toTs")
+        if to_ts is not None and row.ts > float(to_ts):
+            return False
         needle = (filters.get("q") or "").strip().lower()
         if needle:
             haystack = " ".join(

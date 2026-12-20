@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -112,6 +114,21 @@ class OVERLAPPED(ctypes.Structure):
 
 # ── 设备信息 ──────────────────────────────────────────────
 
+#: HID 接口路径里的复合设备接口号（``mi_02``）与集合号（``col03``），均为十六进制
+_PATH_INTERFACE = re.compile(r"mi_([0-9a-fA-F]{2})")
+_PATH_COLLECTION = re.compile(r"col([0-9a-fA-F]{2})", re.IGNORECASE)
+
+
+def _path_ids(path: str) -> tuple[int | None, int | None]:
+    """从设备接口路径解析 (interface, collection)，解析不到返回 ``None``。"""
+    interface = _PATH_INTERFACE.search(path)
+    collection = _PATH_COLLECTION.search(path)
+    return (
+        int(interface.group(1), 16) if interface else None,
+        int(collection.group(1), 16) if collection else None,
+    )
+
+
 @dataclass
 class HidDevice:
     path: str
@@ -123,6 +140,8 @@ class HidDevice:
     serial: str
     usage_page: int = 0
     usage: int = 0
+    interface: int | None = None
+    collection: int | None = None
     input_report_length: int = 0
     output_report_length: int = 0
     feature_report_length: int = 0
@@ -130,6 +149,8 @@ class HidDevice:
     def to_dict(self) -> dict[str, Any]:
         return {
             "path": self.path,
+            "interface": self.interface,
+            "collection": self.collection,
             "vid": f"0x{self.vid:04X}",
             "pid": f"0x{self.pid:04X}",
             "version": f"0x{self.version:04X}",
@@ -370,6 +391,7 @@ def _describe(path: str) -> HidDevice | None:
         attributes.Size = ctypes.sizeof(HIDD_ATTRIBUTES)
         if not api.hid.HidD_GetAttributes(handle, ctypes.byref(attributes)):
             return None
+        interface, collection = _path_ids(path)
         device = HidDevice(
             path=path,
             vid=int(attributes.VendorID),
@@ -378,6 +400,8 @@ def _describe(path: str) -> HidDevice | None:
             product="",
             manufacturer="",
             serial="",
+            interface=interface,
+            collection=collection,
         )
         _read_strings(handle, device)
         _read_caps(handle, device)
@@ -510,6 +534,10 @@ class HidManager:
         pid: int,
         serial: str | None = None,
         path: str | None = None,
+        interface: int | None = None,
+        usage_page: int | None = None,
+        usage: int | None = None,
+        collection: int | None = None,
         timeout_ms: int = 1000,
     ) -> dict:
         try:
@@ -524,14 +552,32 @@ class HidManager:
                 continue
             if serial and item.serial != serial:
                 continue
+            if interface is not None and item.interface != int(interface):
+                continue
+            if usage_page is not None and item.usage_page != int(usage_page):
+                continue
+            if usage is not None and item.usage != int(usage):
+                continue
+            if collection is not None and item.collection != int(collection):
+                continue
             target = item
             break
         if target is None:
+            extra = ""
+            if interface is not None:
+                extra += f" interface={interface}"
+            if usage_page is not None:
+                extra += f" usagePage=0x{int(usage_page):04X}"
+            if usage is not None:
+                extra += f" usage=0x{int(usage):04X}"
+            if collection is not None:
+                extra += f" collection={collection}"
             return {
                 "success": False,
                 "code": "hid_not_found",
                 "error": f"未找到 HID 设备 {vid:04X}:{pid:04X}"
-                + (f" serial={serial}" if serial else ""),
+                + (f" serial={serial}" if serial else "")
+                + extra,
             }
         try:
             handle = _open_device(target.path)
@@ -587,6 +633,66 @@ class HidManager:
             "success": True,
             "dataHex": data.hex(" ").upper(),
             "length": len(data),
+        }
+
+    def read_batch(
+        self,
+        session_id: str,
+        *,
+        count: int = 1,
+        length: int | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict:
+        """连续读 ``count`` 份报告，一次往返完成（1 kHz HID 不再每报告一次 HTTP）。
+
+        单次读超时只记一次 ``timeouts``；连续 3 次超时且一份都没读到就提前结束，
+        避免空设备把整批拖满超时。``tUs`` 是相对第一份报告的时刻（微秒）。
+        """
+        session = self._get(session_id)
+        if session is None:
+            return {"success": False, "error": f"HID 会话 {session_id!r} 未打开"}
+        count = max(1, min(100000, int(count)))
+        reports: list[dict] = []
+        timeouts = 0
+        total_bytes = 0
+        first_ns: int | None = None
+        started = time.perf_counter_ns()
+        for _ in range(count):
+            try:
+                data = session.read(length, timeout_ms)
+            except HidError as exc:
+                if getattr(exc, "code", 0) == 1460:
+                    timeouts += 1
+                    if not reports and timeouts >= 3:
+                        break
+                    continue
+                return {
+                    "success": False,
+                    "code": "hid_read_failed",
+                    "error": str(exc),
+                    "reports": reports,
+                    "count": len(reports),
+                }
+            now = time.perf_counter_ns()
+            if first_ns is None:
+                first_ns = now
+            reports.append(
+                {
+                    "dataHex": data.hex(" ").upper(),
+                    "length": len(data),
+                    "tUs": max(0, (now - first_ns) // 1000),
+                }
+            )
+            total_bytes += len(data)
+        duration_us = max(1, (time.perf_counter_ns() - started) // 1000)
+        return {
+            "success": True,
+            "reports": reports,
+            "count": len(reports),
+            "bytes": total_bytes,
+            "durationUs": duration_us,
+            "rateHz": round(len(reports) / duration_us * 1_000_000, 1),
+            "timeouts": timeouts,
         }
 
     def write(

@@ -107,6 +107,12 @@ async def transfers(
     vid: str | None = Query(None, description="按设备 VID 过滤，如 0xC251"),
     pid: str | None = Query(None, description="按设备 PID 过滤，如 0x0002"),
     q: str | None = Query(None, description="摘要/设备号文本搜索"),
+    from_time: float | None = Query(
+        None, ge=0, alias="fromTime", description="起始时间（epoch 秒，闭区间）"
+    ),
+    to_time: float | None = Query(
+        None, ge=0, alias="toTime", description="结束时间（epoch 秒，闭区间）"
+    ),
 ):
     types = [item.strip() for item in (type or "").split(",") if item.strip()]
     filters = {
@@ -120,6 +126,8 @@ async def transfers(
         "vid": vid,
         "pid": pid,
         "q": q,
+        "fromTs": from_time,
+        "toTs": to_time,
     }
     return usb_manager.query(
         limit=limit, before_id=before_id, after_id=after_id, filters=filters

@@ -28,6 +28,10 @@ class HidOpenRequest(BaseModel):
     pid: int = Field(..., ge=0, le=0xFFFF, description="PID")
     serial: str | None = Field(None, description="序列号（同型号多设备时区分）")
     path: str | None = Field(None, description="设备接口路径（优先于 VID/PID）")
+    interface: int | None = Field(None, ge=0, le=255, description="复合设备接口号（mi_XX）")
+    usage_page: int | None = Field(None, ge=0, le=0xFFFF, description="HID Usage Page")
+    usage: int | None = Field(None, ge=0, le=0xFFFF, description="HID Usage")
+    collection: int | None = Field(None, ge=0, le=255, description="HID 集合号（colXX）")
     timeout_ms: int = Field(1000, ge=1, le=60000, description="报告收发超时")
 
 
@@ -38,6 +42,15 @@ class HidSessionRequest(BaseModel):
 class HidReadRequest(BaseModel):
     id: str = Field("cli")
     length: int | None = Field(None, ge=1, le=8192, description="默认取 InputReportByteLength")
+    timeout_ms: int | None = Field(None, ge=1, le=60000)
+
+
+class HidReadBatchRequest(BaseModel):
+    """批量读：一次往返读多份报告（1 kHz HID 压测用）。"""
+
+    id: str = Field("cli")
+    count: int = Field(1, ge=1, le=100000, description="本次最多读取的报告数")
+    length: int | None = Field(None, ge=1, le=8192)
     timeout_ms: int | None = Field(None, ge=1, le=60000)
 
 
@@ -90,6 +103,10 @@ async def hid_open(req: HidOpenRequest):
         pid=req.pid,
         serial=req.serial,
         path=req.path,
+        interface=req.interface,
+        usage_page=req.usage_page,
+        usage=req.usage,
+        collection=req.collection,
         timeout_ms=req.timeout_ms,
     )
 
@@ -109,6 +126,16 @@ async def hid_read(req: HidReadRequest):
     if req.length is not None and req.length > MAX_PAYLOAD:
         return {"success": False, "code": "hid_invalid", "error": "length 过大"}
     return hid_manager.read(req.id, length=req.length, timeout_ms=req.timeout_ms)
+
+
+@router.post("/read-batch")
+async def hid_read_batch(req: HidReadBatchRequest):
+    """批量读报告：返回 reports[] + rateHz，避免每份报告一次 HTTP 往返"""
+    if req.length is not None and req.length > MAX_PAYLOAD:
+        return {"success": False, "code": "hid_invalid", "error": "length 过大"}
+    return hid_manager.read_batch(
+        req.id, count=req.count, length=req.length, timeout_ms=req.timeout_ms
+    )
 
 
 @router.post("/write")

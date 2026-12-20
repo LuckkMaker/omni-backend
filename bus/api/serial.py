@@ -49,6 +49,16 @@ class SerialBreakRequest(BaseModel):
     duration_ms: int = Field(250, ge=0, le=5000, description="BREAK 持续时间 (ms)")
 
 
+class SerialEchoRequest(BaseModel):
+    """批量写读回环压测（CDC 吞吐/数据完整性）"""
+    connection_id: str = Field("cli", description="连接实例 ID")
+    size: int = Field(64, ge=1, le=65536, description="每次写入字节数")
+    count: int = Field(100, ge=1, le=100000, description="迭代次数")
+    pattern: str = Field("increment", description="increment/random/zeros/aa/ff")
+    seed: int = Field(0, description="random 图样种子")
+    timeout_ms: int = Field(1000, ge=1, le=60000, description="单次回环超时 (ms)")
+
+
 class SerialCloseRequest(BaseModel):
     """关闭串口请求"""
     connection_id: str = Field(..., description="连接实例 ID（对应前端 Tab）")
@@ -152,6 +162,20 @@ async def send_break(req: SerialBreakRequest):
     """发送 BREAK（阻塞到 BREAK 结束，放入线程执行）"""
     return await asyncio.to_thread(
         serial_manager.send_break, req.connection_id, req.duration_ms
+    )
+
+
+@router.post("/echo")
+async def echo(req: SerialEchoRequest):
+    """批量写读回环压测：返回迭代次数、吞吐与不一致次数"""
+    return await asyncio.to_thread(
+        serial_manager.echo,
+        req.connection_id,
+        size=req.size,
+        count=req.count,
+        pattern=req.pattern,
+        seed=req.seed,
+        timeout_ms=req.timeout_ms,
     )
 
 

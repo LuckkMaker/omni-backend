@@ -11,7 +11,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from core.usb_test import CaseError, run_case, to_junit  # noqa: E402
+from core.usb_test import (  # noqa: E402
+    CaseError,
+    build_builtin,
+    builtin_cases,
+    run_case,
+    to_junit,
+)
 from usb_fixtures import (  # noqa: E402
     config_descriptor,
     control_transfer_records,
@@ -147,6 +153,37 @@ class RunnerTests(unittest.TestCase):
         self.assertIn('failures="1"', xml)
         self.assertIn("<failure", xml)
         self.assertIn("多", xml)
+
+
+class BuiltinCaseTest(unittest.TestCase):
+    """内置用例清单与变量渲染。"""
+
+    def test_list_cases(self):
+        cases = {item["name"]: item for item in builtin_cases()}
+        self.assertEqual(
+            set(cases),
+            {"enumeration", "msc-flow", "cdc-echo", "cdc-throughput", "hid-report-rate"},
+        )
+        pcap = [v for v in cases["enumeration"]["vars"] if v["name"] == "pcap"][0]
+        self.assertTrue(pcap["required"])
+
+    def test_build_substitutes_and_prunes(self):
+        case = build_builtin("enumeration", {"pcap": "a.pcap"})
+        self.assertEqual(case["pcap"], "a.pcap")
+        # vid/pid 未提供：可选的「设备身份」断言整条去掉
+        self.assertEqual(len(case["steps"]), 3)
+        case = build_builtin(
+            "enumeration", {"pcap": "a.pcap", "vid": "0x1234", "pid": "0x5678"}
+        )
+        self.assertEqual(
+            case["steps"][-1]["expect"]["device"], {"vid": "0x1234", "pid": "0x5678"}
+        )
+
+    def test_missing_required_var(self):
+        with self.assertRaises(CaseError):
+            build_builtin("cdc-echo", {})
+        with self.assertRaises(CaseError):
+            build_builtin("no-such-case", {})
 
 
 class FakeWinUsb:
@@ -286,6 +323,15 @@ class FakeSerial:
         self.calls.append(("send", session_id, data))
         return {"success": True, "bytes_written": len(data)}
 
+    def echo(self, session_id, **kwargs):
+        self.calls.append(("echo", session_id, kwargs))
+        return {
+            "success": True,
+            "iterations": kwargs.get("count", 0),
+            "mismatches": 0,
+            "throughputKiBs": 12.5,
+        }
+
     def close(self, session_id):
         self.calls.append(("close", session_id))
         return {"success": True}
@@ -310,6 +356,67 @@ class CdcActionTests(unittest.TestCase):
             ["open", "read", "send", "close"],
         )
         self.assertEqual(fake.calls[2][2], b"hi")
+
+    def test_echo_action(self):
+        fake = FakeSerial()
+        case = {
+            "name": "cdc-echo",
+            "device": {"channel": "cdc", "port": "COM73"},
+            "steps": [
+                {"open": {}},
+                {"echo": {"size": 64, "count": 10}, "expect": {"mismatches": 0}},
+                {"close": {}},
+            ],
+        }
+        report = run_case(case, serial_manager=fake)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(fake.calls[2][0], "echo")
+        self.assertEqual(fake.calls[2][2]["count"], 10)
+
+
+class FakeHid:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def open(self, session_id, **kwargs):
+        self.calls.append(("open", session_id, kwargs))
+        return {"success": True, "device": {"vid": "0xC251", "pid": "0x0005"}}
+
+    def read_batch(self, session_id, **kwargs):
+        self.calls.append(("read_batch", session_id, kwargs))
+        return {
+            "success": True,
+            "count": kwargs.get("count", 0),
+            "rateHz": 1000.0,
+            "reports": [],
+        }
+
+    def close(self, session_id):
+        self.calls.append(("close", session_id))
+        return {"success": True}
+
+
+class HidActionTests(unittest.TestCase):
+    def test_read_batch_action(self):
+        fake = FakeHid()
+        case = {
+            "name": "hid-rate",
+            "device": {"channel": "hid", "vid": "0xC251", "pid": "0x0005"},
+            "steps": [
+                {"open": {}},
+                {
+                    "readBatch": {"count": 50},
+                    "expect": {"count": 50, "minRateHz": 100},
+                },
+                {"close": {}},
+            ],
+        }
+        report = run_case(case, hid_manager=fake)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(
+            [call[0] for call in fake.calls], ["open", "read_batch", "close"]
+        )
+        self.assertEqual(fake.calls[1][2]["count"], 50)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@
   - Binary 帧:             高频数据通道 (data_type=0 = serial_rx)
 """
 
+import base64
+import re
 import threading
 import logging
 import time
@@ -35,6 +37,9 @@ _VALID_FLOW_CONTROL = {"none", "xonxoff", "rtscts"}
 _RX_FLUSH_SIZE = 16 * 1024
 # 接收数据批量刷新间隔：距上次刷新超过该时长即推送一批（保证显示及时）
 _RX_FLUSH_INTERVAL = 0.05
+
+#: USB 复合设备接口号（Windows hwid 里的 ``MI_02``），十六进制
+_INTERFACE = re.compile(r"MI_([0-9A-Fa-f]{2})")
 
 
 class SerialBackend:
@@ -72,11 +77,12 @@ class SerialBackend:
         """枚举可用串口
 
         返回端口信息列表，每个端口包含:
-            device, description, hwid, manufacturer, vid, pid
+            device, description, hwid, manufacturer, vid, pid, interface
         """
         ports: list[dict] = []
         try:
             for port in list_ports.comports():
+                match = _INTERFACE.search(port.hwid or "")
                 ports.append({
                     "device": port.device,
                     "description": port.description,
@@ -84,6 +90,7 @@ class SerialBackend:
                     "manufacturer": getattr(port, "manufacturer", None),
                     "vid": f"0x{port.vid:04X}" if port.vid else None,
                     "pid": f"0x{port.pid:04X}" if port.pid else None,
+                    "interface": int(match.group(1), 16) if match else None,
                 })
         except Exception as e:
             logger.error("枚举串口失败: %s", e)
@@ -256,6 +263,80 @@ class SerialBackend:
             return {"success": False, "error": str(e)}
         except (AttributeError, TypeError) as e:
             return {"success": False, "error": f"串口已关闭: {e}"}
+
+    def echo(
+        self,
+        size: int = 64,
+        count: int = 100,
+        *,
+        pattern: str = "increment",
+        seed: int = 0,
+        timeout_ms: int = 1000,
+    ) -> dict:
+        """批量写读回环压测：写一份、按游标读回一份、逐字节比对。
+
+        用于 CDC 设备/固件吞吐与数据完整性验证（``usb test`` 的 ``echo`` 动作与
+        ``omni usb cdc stress`` 共用）。返回字段与 WinUSB 的 echo 保持一致。
+        """
+        if not self.is_open() or self._serial is None:
+            return {"success": False, "error": "串口未打开"}
+        from core.usb_winusb import build_pattern
+
+        size = max(1, int(size))
+        count = max(1, int(count))
+        payload = build_pattern(pattern, size, seed)
+        timeout = max(0.05, float(timeout_ms) / 1000.0)
+        cursor = self._capture.next_seq
+        iterations = 0
+        mismatches = 0
+        bytes_each_way = 0
+        first_error = None
+        started = time.perf_counter()
+        for index in range(count):
+            sent = self.send(payload)
+            if not sent.get("success"):
+                return {
+                    "success": False,
+                    "error": f"第 {index + 1} 次发送失败：{sent.get('error')}",
+                    "iterations": iterations,
+                    "mismatches": mismatches,
+                }
+            received = bytearray()
+            deadline = time.monotonic() + timeout
+            while len(received) < size:
+                page = self._capture.read(since=cursor, max_bytes=size - len(received))
+                for chunk in page.get("chunks") or []:
+                    received.extend(base64.b64decode(chunk.get("data") or ""))
+                cursor = int(page.get("cursor") or cursor)
+                if len(received) >= size:
+                    break
+                if time.monotonic() >= deadline:
+                    return {
+                        "success": False,
+                        "error": f"第 {index + 1} 次回环超时"
+                        f"（收到 {len(received)}/{size} 字节）",
+                        "iterations": iterations,
+                        "mismatches": mismatches,
+                    }
+                time.sleep(0.002)
+            iterations += 1
+            bytes_each_way += size
+            if bytes(received[:size]) != payload:
+                mismatches += 1
+                if first_error is None:
+                    first_error = f"第 {index + 1} 次回环数据不一致"
+        elapsed = time.perf_counter() - started
+        return {
+            "success": True,
+            "iterations": iterations,
+            "size": size,
+            "bytesEachWay": bytes_each_way,
+            "durationMs": round(elapsed * 1000, 1),
+            "throughputBps": round(bytes_each_way / elapsed, 1) if elapsed > 0 else 0,
+            "throughputKiBs": round(bytes_each_way / elapsed / 1024, 2) if elapsed > 0 else 0,
+            "mismatches": mismatches,
+            "firstError": first_error,
+        }
 
     def update(self, patch: dict) -> dict:
         """运行时更新部分串口参数（无需重开端口）
@@ -687,6 +768,25 @@ class SerialManager:
     def send(self, connection_id: str, data: bytes) -> dict:
         """向指定串口实例发送数据"""
         return self._get(connection_id).send(data)
+
+    def echo(
+        self,
+        connection_id: str,
+        *,
+        size: int = 64,
+        count: int = 100,
+        pattern: str = "increment",
+        seed: int = 0,
+        timeout_ms: int = 1000,
+    ) -> dict:
+        """向指定串口实例做批量写读回环压测"""
+        with self._lock:
+            backend = self._backends.get(connection_id)
+        if backend is None:
+            return {"success": False, "error": f"串口实例 {connection_id!r} 尚未打开"}
+        return backend.echo(
+            size=size, count=count, pattern=pattern, seed=seed, timeout_ms=timeout_ms
+        )
 
     def send_break(self, connection_id: str, duration_ms: int = 250) -> dict:
         """向指定串口实例发送 BREAK"""

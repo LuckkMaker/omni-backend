@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import time
 import xml.sax.saxutils as sax
@@ -45,10 +46,16 @@ class _NullEvents:
 
 
 #: 动作步骤 → 通道
-ACTION_KEYS = ("open", "close", "control", "write", "read", "echo")
+ACTION_KEYS = ("open", "close", "control", "write", "read", "readBatch", "echo")
+
+#: 动作名到 ``_LiveContext`` 方法名（camelCase 只为 JSON 用例可读）
+_ACTION_METHODS = {"readBatch": "read_batch"}
 
 #: 动作结果断言（与 pcap 的 expect 校验分开）
-RESULT_EXPECT = {"ok", "length", "hex", "hexStartsWith", "mismatches", "bytesWritten", "minLength"}
+RESULT_EXPECT = {
+    "ok", "length", "hex", "hexStartsWith", "mismatches", "bytesWritten", "minLength",
+    "iterations", "count", "minCount", "minRateHz",
+}
 
 
 def run_case(
@@ -198,7 +205,8 @@ def _run_step(index: int, step: Any, context: _Context) -> dict[str, Any]:
                 index, title or action, False, "动作步骤需要 device（channel=winusb/hid/cdc）", started
             )
         try:
-            result = getattr(context.live, action)(step.get(action) or {})
+            method = _ACTION_METHODS.get(action, action)
+            result = getattr(context.live, method)(step.get(action) or {})
         except (CaseError, ValueError, TypeError) as exc:
             return _step_report(index, title or action, False, str(exc), started, action)
         if not isinstance(result, dict):
@@ -252,6 +260,8 @@ def _result_summary(action: str, result: dict) -> str:
             f"{result.get('iterations')} 次，吞吐 {result.get('throughputKiBs')} KiB/s，"
             f"不一致 {result.get('mismatches')} 次"
         )
+    if action == "readBatch":
+        return f"{result.get('count')} 份报告，{result.get('rateHz')} Hz"
     if action == "open":
         device = result.get("device") or {}
         if device.get("vid"):
@@ -312,6 +322,22 @@ def _assert_result(expect: Any, result: dict) -> tuple[bool, str]:
         passed = int(result.get("bytesWritten") or 0) == int(expect["bytesWritten"])
         ok = ok and passed
         details.append(f"bytesWritten={result.get('bytesWritten')}")
+    if "iterations" in expect:
+        passed = int(result.get("iterations") or 0) == int(expect["iterations"])
+        ok = ok and passed
+        details.append(f"iterations={result.get('iterations')}")
+    if "count" in expect:
+        passed = int(result.get("count") or 0) == int(expect["count"])
+        ok = ok and passed
+        details.append(f"count={result.get('count')}")
+    if "minCount" in expect:
+        passed = int(result.get("count") or 0) >= int(expect["minCount"])
+        ok = ok and passed
+        details.append(f"count={result.get('count')}")
+    if "minRateHz" in expect:
+        passed = float(result.get("rateHz") or 0) >= float(expect["minRateHz"])
+        ok = ok and passed
+        details.append(f"rateHz={result.get('rateHz')}")
     if not ok:
         return False, "；".join(details) or "断言失败"
     return True, "；".join(details) or "通过"
@@ -483,19 +509,41 @@ class _LiveContext:
             )
         return self._read_serial(timeout_ms, _num(spec.get("maxBytes", 4096)))
 
-    def echo(self, spec: dict) -> dict:
-        if not self._opened or self.channel != "winusb":
-            return {"success": False, "error": "echo 需要已打开的 winusb 会话"}
-        return self._winusb_manager().echo(
+    def read_batch(self, spec: dict) -> dict:
+        """HID 批量读（报告速率压测）"""
+        if not self._opened or self.channel != "hid":
+            return {"success": False, "error": "readBatch 需要已打开的 hid 会话"}
+        return self._hid_manager().read_batch(
             self.session_id,
-            out_pipe=_num(spec.get("outPipe", 0)),
-            in_pipe=_num(spec.get("inPipe", 0)),
-            size=_num(spec.get("size", 64)),
             count=_num(spec.get("count", 100)),
-            pipeline=_num(spec.get("pipeline", 1)),
-            pattern=str(spec.get("pattern", "increment")),
-            seed=_num(spec.get("seed", 0)),
+            length=(_num(spec["length"]) if spec.get("length") else None),
+            timeout_ms=_num(spec.get("timeoutMs") or self.timeout_ms),
         )
+
+    def echo(self, spec: dict) -> dict:
+        if not self._opened:
+            return {"success": False, "error": "会话未打开"}
+        if self.channel == "winusb":
+            return self._winusb_manager().echo(
+                self.session_id,
+                out_pipe=_num(spec.get("outPipe", 0)),
+                in_pipe=_num(spec.get("inPipe", 0)),
+                size=_num(spec.get("size", 64)),
+                count=_num(spec.get("count", 100)),
+                pipeline=_num(spec.get("pipeline", 1)),
+                pattern=str(spec.get("pattern", "increment")),
+                seed=_num(spec.get("seed", 0)),
+            )
+        if self.channel == "cdc":
+            return self._serial_manager().echo(
+                self.session_id,
+                size=_num(spec.get("size", 64)),
+                count=_num(spec.get("count", 100)),
+                pattern=str(spec.get("pattern", "increment")),
+                seed=_num(spec.get("seed", 0)),
+                timeout_ms=_num(spec.get("timeoutMs") or self.timeout_ms),
+            )
+        return {"success": False, "error": "echo 需要 winusb 或 cdc 会话"}
 
     def _read_serial(self, timeout_ms: int, max_bytes: int) -> dict:
         import base64
@@ -717,6 +765,247 @@ def to_junit(report: dict[str, Any]) -> str:
         lines.append("  </testcase>")
     lines.append("</testsuite>")
     return "\n".join(lines)
+
+
+# ── 内置用例 ──────────────────────────────────────────────
+
+#: 可直接执行的常用用例；``vars`` 里的占位符用 `${name}` 引用，
+#: ``required`` 为真的变量必须由调用方给出（例如 pcap / port）。
+BUILTIN_CASES: dict[str, dict[str, Any]] = {
+    "enumeration": {
+        "summary": "离线 pcap：枚举传输、设备描述符与描述符合法性",
+        "vars": {
+            "pcap": {"required": True, "help": "pcap 文件路径"},
+            "vid": {"help": "可选：期望的设备 VID，如 0x1234"},
+            "pid": {"help": "可选：期望的设备 PID，如 0x5678"},
+        },
+        "case": {
+            "name": "enumeration",
+            "pcap": "${pcap}",
+            "steps": [
+                {"name": "有传输", "expect": {"transfers": {"atLeast": 1}}},
+                {
+                    "name": "读设备描述符",
+                    "expect": {
+                        "transfer": {
+                            "type": "control",
+                            "summaryContains": "GET_DESCRIPTOR(DEVICE)",
+                        }
+                    },
+                },
+                {"name": "描述符合法", "expect": {"descriptor": {"ok": True}}},
+                {"name": "设备身份", "expect": {"device": {"vid": "${vid}", "pid": "${pid}"}}},
+            ],
+        },
+    },
+    "msc-flow": {
+        "summary": "离线 pcap：批量 IN/OUT 流量与错误计数（U 盘/MSC 场景）",
+        "vars": {
+            "pcap": {"required": True, "help": "pcap 文件路径"},
+            "vid": {"help": "可选：期望的设备 VID"},
+            "pid": {"help": "可选：期望的设备 PID"},
+        },
+        "case": {
+            "name": "msc-flow",
+            "pcap": "${pcap}",
+            "steps": [
+                {"name": "有足够流量", "expect": {"transfers": {"atLeast": 10}}},
+                {"name": "批量 IN", "expect": {"transfer": {"type": "bulk", "direction": "in"}}},
+                {"name": "批量 OUT", "expect": {"transfer": {"type": "bulk", "direction": "out"}}},
+                {"name": "无错误", "expect": {"errors": {"atMost": 0}}},
+                {"name": "设备身份", "expect": {"device": {"vid": "${vid}", "pid": "${pid}"}}},
+            ],
+        },
+    },
+    "cdc-echo": {
+        "summary": "真机 CDC：写读回环，校验数据一致性与吞吐",
+        "vars": {
+            "port": {"required": True, "help": "串口名，如 COM65"},
+            "baud": {"default": "115200", "help": "波特率"},
+            "size": {"default": "64", "help": "每次写入字节数"},
+            "count": {"default": "100", "help": "迭代次数"},
+            "timeoutMs": {"default": "1000", "help": "单次回环超时"},
+        },
+        "case": {
+            "name": "cdc-echo",
+            "device": {
+                "channel": "cdc",
+                "port": "${port}",
+                "baud": "${baud}",
+                "timeoutMs": "${timeoutMs}",
+            },
+            "steps": [
+                {"open": {}},
+                {
+                    "name": "回环",
+                    "echo": {
+                        "size": "${size}",
+                        "count": "${count}",
+                        "timeoutMs": "${timeoutMs}",
+                    },
+                    "expect": {"mismatches": 0},
+                },
+                {"close": {}},
+            ],
+        },
+    },
+    "cdc-throughput": {
+        "summary": "真机 CDC：大包高频回环（吞吐压测）",
+        "vars": {
+            "port": {"required": True, "help": "串口名，如 COM65"},
+            "baud": {"default": "921600", "help": "波特率"},
+            "size": {"default": "4096", "help": "每次写入字节数"},
+            "count": {"default": "200", "help": "迭代次数"},
+            "timeoutMs": {"default": "3000", "help": "单次回环超时"},
+        },
+        "case": {
+            "name": "cdc-throughput",
+            "device": {
+                "channel": "cdc",
+                "port": "${port}",
+                "baud": "${baud}",
+                "timeoutMs": "${timeoutMs}",
+            },
+            "steps": [
+                {"open": {}},
+                {
+                    "name": "吞吐",
+                    "echo": {
+                        "size": "${size}",
+                        "count": "${count}",
+                        "timeoutMs": "${timeoutMs}",
+                    },
+                    "expect": {"mismatches": 0},
+                },
+                {"close": {}},
+            ],
+        },
+    },
+    "hid-report-rate": {
+        "summary": "真机 HID：批量读报告并统计速率（1 kHz 设备）",
+        "vars": {
+            "vid": {"required": True, "help": "VID，如 0xC251"},
+            "pid": {"required": True, "help": "PID，如 0x0005"},
+            "count": {"default": "500", "help": "读取报告数"},
+            "timeoutMs": {"default": "1000", "help": "单次读超时"},
+        },
+        "case": {
+            "name": "hid-report-rate",
+            "device": {
+                "channel": "hid",
+                "vid": "${vid}",
+                "pid": "${pid}",
+                "timeoutMs": "${timeoutMs}",
+            },
+            "steps": [
+                {"open": {}},
+                {
+                    "name": "报告速率",
+                    "readBatch": {"count": "${count}", "timeoutMs": "${timeoutMs}"},
+                    "expect": {"ok": True, "minCount": 1},
+                },
+                {"close": {}},
+            ],
+        },
+    },
+}
+
+_PLACEHOLDER = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
+
+
+def builtin_cases() -> list[dict[str, Any]]:
+    """内置用例清单（供 ``omni usb test list`` 展示，不含展开后的步骤）。"""
+    items = []
+    for name, spec in BUILTIN_CASES.items():
+        items.append(
+            {
+                "name": name,
+                "summary": spec.get("summary", ""),
+                "kind": "live" if spec["case"].get("device") else "offline",
+                "vars": [
+                    {
+                        "name": key,
+                        "required": bool(value.get("required")),
+                        "default": value.get("default", ""),
+                        "help": value.get("help", ""),
+                    }
+                    for key, value in (spec.get("vars") or {}).items()
+                ],
+            }
+        )
+    return items
+
+
+def _render(value: Any, values: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        return _PLACEHOLDER.sub(lambda m: str(values.get(m.group(1), "")), value)
+    if isinstance(value, list):
+        return [_render(item, values) for item in value]
+    if isinstance(value, dict):
+        return {key: _render(item, values) for key, item in value.items()}
+    return value
+
+
+def _clean(node: Any) -> Any:
+    """去掉渲染后仍为空字符串的字段（未提供的可选变量）。"""
+    if isinstance(node, dict):
+        cleaned = {}
+        for key, value in node.items():
+            item = _clean(value)
+            if item is not None:
+                cleaned[key] = item
+        return cleaned or None
+    if isinstance(node, list):
+        items = [item for item in (_clean(value) for value in node) if item is not None]
+        return items or None
+    if isinstance(node, str) and not node.strip():
+        return None
+    return node
+
+
+def build_builtin(name: str, variables: dict[str, str] | None = None) -> dict[str, Any]:
+    """按内置用例名与变量生成可执行的用例对象。
+
+    必填变量缺失时抛 :class:`CaseError`（附带可用变量名），未提供的可选变量
+    对应的断言字段会整条去掉，而不是拿空字符串去匹配。
+    """
+    spec = BUILTIN_CASES.get(str(name or "").strip())
+    if spec is None:
+        raise CaseError(
+            f"未知内置用例 {name!r}；可用：{', '.join(BUILTIN_CASES)}"
+        )
+    values = {
+        key: str(value.get("default", ""))
+        for key, value in (spec.get("vars") or {}).items()
+    }
+    for key, value in (variables or {}).items():
+        if value is not None:
+            values[str(key)] = str(value)
+    missing = [
+        key
+        for key, value in (spec.get("vars") or {}).items()
+        if value.get("required") and not values.get(key, "").strip()
+    ]
+    if missing:
+        raise CaseError(
+            f"内置用例 {name} 缺少变量：{', '.join(missing)}"
+            f"（用 --set {'=... --set '.join(missing)}=...）"
+        )
+    case = _render(spec["case"], values)
+    case["name"] = str(name)
+    if isinstance(case.get("device"), dict):
+        case["device"] = _clean(case["device"]) or {}
+    steps = []
+    for step in case.get("steps") or []:
+        if isinstance(step, dict) and isinstance(step.get("expect"), dict):
+            step["expect"] = _clean(step["expect"])
+            if step["expect"] is None:
+                if not any(key in step for key in ACTION_KEYS):
+                    continue
+                step.pop("expect")
+        steps.append(step)
+    case["steps"] = steps
+    return case
 
 
 def case_schema() -> dict[str, Any]:
