@@ -1,0 +1,54 @@
+; omni_dfu.inf - KMDF USB DFU function driver for omni devices.
+
+[Version]
+Signature="$Windows NT$"
+Class=USBDevice
+ClassGuid={88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider=%ManufacturerName%
+CatalogFile=omni_dfu.cat
+DriverVer=12/23/2026,1.0.0.0
+PnpLockdown=1
+
+[Manufacturer]
+%ManufacturerName%=OmniDfu,NTamd64
+
+[SourceDisksNames]
+1=%DiskName%,,,""
+
+[SourceDisksFiles]
+omni_dfu.sys=1,,
+
+[OmniDfu.NTamd64]
+%OmniDfu.DeviceDesc%=OmniDfu_Inst, USB\VID_C251&PID_0018
+%OmniDfu.DeviceDesc%=OmniDfu_Inst, USB\VID_C251&PID_001A
+%OmniDfu.DeviceDesc%=OmniDfu_Inst, USB\VID_C251&PID_001A&MI_02
+
+[OmniDfu_Inst.NT]
+CopyFiles=OmniDfu_CopyFiles
+
+[OmniDfu_Inst.NT.Services]
+AddService=omni_dfu,%SPSVCINST_ASSOCSERVICE%,OmniDfu_Service_Inst
+
+[OmniDfu_CopyFiles]
+omni_dfu.sys
+
+[OmniDfu_Service_Inst]
+DisplayName=%SERVICE_NAME%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\omni_dfu.sys
+KmdfService=omni_dfu,OmniDfu_KMDF_Inst
+
+[OmniDfu_KMDF_Inst]
+KmdfLibraryVersion=1.15
+
+[DestinationDirs]
+DefaultDestDir=12
+OmniDfu_CopyFiles=12
+
+[Strings]
+ManufacturerName="OMNI"
+DiskName="omni DFU Driver Disk"
+SERVICE_NAME="omni DFU Driver"
+OmniDfu.DeviceDesc="omni USB DFU Device"
