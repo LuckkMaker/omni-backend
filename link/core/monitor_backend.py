@@ -723,6 +723,23 @@ class MonitorBackend:
             except OSError as e:
                 logger.warning(f"Monitor: 落盘写入失败: {e}")
 
+    @staticmethod
+    def _wait_rtt_capture(rtt_backend, uid: str, cursor: int,
+                          timeout: float = 0.05, paused: bool = False) -> None:
+        if paused:
+            time.sleep(min(timeout, 0.01))
+            return
+        wait = getattr(rtt_backend, "wait_capture", None)
+        if callable(wait):
+            try:
+                wait(uid, cursor, timeout)
+                return
+            except Exception:
+                pass
+        # Fake/older backends have no condition variable; keep a tiny yield so
+        # threads and tests cannot spin at 100% CPU.
+        time.sleep(min(timeout, 0.002))
+
     def _read_variables(self, uid: str) -> list:
         """批量读取所有变量
 
@@ -1103,17 +1120,24 @@ class MonitorBackend:
                 raise RuntimeError(res.get("error") or "RTT 上行读取失败")
             if res.get("session_reset"):
                 raise RuntimeError("RTT 会话已重置")
+            res_cursor = int(res.get("cursor") or cursor)
             for chunk in res.get("chunks") or []:
                 try:
                     data = base64.b64decode(chunk.get("data") or "")
                 except Exception:
                     continue
-                for ack in stream.feed(data):
+                frames = stream.feed(data)
+                for pos, ack in enumerate(frames):
                     if ack.type == TYPE_CONFIG_ACK and ack.seq == config_seq:
                         status = ack.payload[0] if ack.payload else 255
                         if status != 0:
                             raise RuntimeError(
                                 f"固件拒绝 RTT+ 变量表 (status={status})")
+                        # Old frames may still sit in the target ring from a
+                        # previous Monitor session. Resume right after this
+                        # ACK, carrying only bytes/frames after it.
+                        ack_seq = int(chunk.get("seq") or 0)
+                        start_after_ack = (ack_seq + 1) if ack_seq else res_cursor
                         return {
                             "configured": True,
                             "data_channel": DATA_CHANNEL_NAME,
@@ -1122,7 +1146,9 @@ class MonitorBackend:
                             "down_channel_index": down_idx,
                             "sizes": sizes,
                             "types": types,
-                            "start_cursor": start_cursor,
+                            "start_cursor": start_after_ack,
+                            "stream": stream,
+                            "pending_frames": frames[pos + 1:],
                             "missing_frames": 0,
                             "malformed_frames": 0,
                             "discarded_bytes": 0,
@@ -1130,7 +1156,7 @@ class MonitorBackend:
                             "capture_lost_bytes": 0,
                             "last_error": None,
                         }
-            new_cursor = int(res.get("cursor") or cursor)
+            new_cursor = res_cursor
             if not res.get("chunks") and new_cursor == cursor:
                 time.sleep(0.01)
             cursor = new_cursor
@@ -1163,11 +1189,32 @@ class MonitorBackend:
         var_ids = [v.id for v in variables]
         types = list(info["types"])
         sizes = list(info["sizes"])
-        stream = FrameStream(sizes)
+        stream = info.pop("stream", None) or FrameStream(sizes)
+        initial_frames = info.pop("pending_frames", [])
         timeline = SampleTimeline()
         pending_samples: list = []
         cursor = start_cursor
         was_paused = False
+
+        def consume_frames(frames):
+            for frame in frames:
+                if frame.type != TYPE_SAMPLE:
+                    continue
+                timestamp_raw, decoded = decode_sample(frame, types)
+                t_us, missing = timeline.push(frame.seq, timestamp_raw)
+                if missing:
+                    event_manager.log(
+                        "warning",
+                        f"Monitor RTT+: 丢失 {missing} 个采样帧 "
+                        f"(seq gap at {frame.seq})")
+                values = [
+                    {"id": var_id, "value": value}
+                    for var_id, value in zip(var_ids, decoded)
+                ]
+                self._commit_sample(
+                    uid, t_us / 1000.0, values, pending_samples)
+
+        consume_frames(initial_frames)
         try:
             while True:
                 running = self._running.get(uid)
@@ -1219,22 +1266,7 @@ class MonitorBackend:
                             data = base64.b64decode(chunk.get("data") or "")
                         except Exception:
                             continue
-                        for frame in stream.feed(data):
-                            if frame.type != TYPE_SAMPLE:
-                                continue
-                            timestamp_raw, decoded = decode_sample(frame, types)
-                            t_us, missing = timeline.push(frame.seq, timestamp_raw)
-                            if missing:
-                                event_manager.log(
-                                    "warning",
-                                    f"Monitor RTT+: 丢失 {missing} 个采样帧 "
-                                    f"(seq gap at {frame.seq})")
-                            values = [
-                                {"id": var_id, "value": value}
-                                for var_id, value in zip(var_ids, decoded)
-                            ]
-                            self._commit_sample(
-                                uid, t_us / 1000.0, values, pending_samples)
+                        consume_frames(stream.feed(data))
                     info["missing_frames"] = timeline.missing_frames
                     info["backward_jumps"] = timeline.backward_jumps
                     info["malformed_frames"] = stream.malformed_frames
@@ -1250,7 +1282,9 @@ class MonitorBackend:
                     event_manager.emit("monitor.stopped",
                                        {"uid": uid, "reason": "rtt_stopped"})
                     break
-                time.sleep(0.01)
+                if not res.get("truncated"):
+                    self._wait_rtt_capture(
+                        rtt_backend, uid, cursor, 0.05, is_paused)
 
             if pending_samples:
                 self._emit_samples(uid, pending_samples)
@@ -1380,7 +1414,9 @@ class MonitorBackend:
                                        {"uid": uid, "reason": "rtt_stopped"})
                     break
 
-                time.sleep(0.01)
+                if not res.get("truncated"):
+                    self._wait_rtt_capture(
+                        rtt_backend, uid, cursor, 0.05, is_paused)
 
             # 线程退出前：尝试解析残留缓冲并刷出未推送样本
             if buf:

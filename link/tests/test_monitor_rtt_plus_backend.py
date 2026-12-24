@@ -266,6 +266,45 @@ class RttPlusBackendTest(unittest.TestCase):
         values = segments[0]["samples"][0][1]
         self.assertEqual(values, {"a": 42, "b": -5000, "c": 0.5})
 
+    def test_handshake_skips_old_frames_and_keeps_frames_after_ack(self):
+        ack = encode_config_ack(seq=1, status=0)
+        old = encode_sample(99, 100, struct.pack("<Ih", 1, 2))
+        new = encode_sample(7, 200, struct.pack("<Ih", 3, 4))
+        chunks = [
+            {"seq": 1, "channel": 1, "data": old},
+            {"seq": 2, "channel": 1, "data": ack + new},
+        ]
+
+        class StaleFake:
+            def get_capture_stats(self, uid):
+                return {"next_seq": 1}
+
+            def send(self, uid, data, channel=None):
+                return {"success": True, "bytes_written": len(data)}
+
+            def read_capture(self, uid, since=0, max_bytes=65536, channel=None):
+                selected = [c for c in chunks
+                            if c["seq"] >= since and (channel is None or c["channel"] == channel)]
+                return {
+                    "success": True,
+                    "chunks": [
+                        {"seq": c["seq"], "channel": c["channel"],
+                         "data": base64.b64encode(c["data"]).decode("ascii")}
+                        for c in selected
+                    ],
+                    "cursor": 3,
+                    "session_reset": False,
+                }
+
+        mb, mod = self._make_monitor(FakeRttBackend())
+        mod.rtt_backend = StaleFake()
+        up = [{"index": 1, "name": DATA_CHANNEL_NAME, "size": 64}]
+        down = [{"index": 1, "name": CONFIG_CHANNEL_NAME, "size": 64}]
+        with mock.patch.dict(sys.modules, {"core.rtt_backend": mod}):
+            init = mb._rtt_plus_handshake(self.uid, mb._variables[self.uid], up, down)
+        self.assertEqual(init["start_cursor"], 3)
+        self.assertEqual([f.seq for f in init["pending_frames"]], [7])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

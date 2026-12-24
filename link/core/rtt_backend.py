@@ -137,6 +137,7 @@ class RttCapture:
         self._dropped_bytes = 0
         self._dropped_chunks = 0
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
 
     def append(self, channel: int, data: bytes) -> int:
         """追加一个通道读到的字节块，返回分配到的 seq（空数据返回 0）。"""
@@ -157,7 +158,16 @@ class RttCapture:
                 self._dropped_chunks += 1
             self._chunks.append({"seq": seq, "channel": int(channel), "data": data})
             self._bytes += len(data)
+            self._cond.notify_all()
             return seq
+
+    def wait_for_new(self, since: int, timeout: float) -> bool:
+        """Wait until capture seq grows; lets Monitor avoid fixed polling."""
+        with self._cond:
+            if int(since) < self._next_seq:
+                return True
+            self._cond.wait(max(0.0, float(timeout)))
+            return int(since) < self._next_seq
 
     def stats(self) -> dict:
         """缓存概览（供 /rtt/status 与 CLI 诊断）。"""
@@ -1761,6 +1771,13 @@ class RTTBackend:
             "channel": channel,
         })
         return result
+
+    def wait_capture(self, uid: str, since: int, timeout: float = 0.05) -> bool:
+        """Wait until capture seq grows; lets Monitor consume without polling."""
+        capture = self._captures.get(uid)
+        if capture is None:
+            return False
+        return capture.wait_for_new(since, timeout)
 
     def is_running(self, uid: str) -> bool:
         """RTT 是否正在运行"""
