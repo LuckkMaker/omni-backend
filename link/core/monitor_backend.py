@@ -26,6 +26,16 @@ from core.pyocd_backend import backend
 from core.events import event_manager
 from core.probe_registry import probe_registry
 from core.session_recorder import SessionRecorder
+from core.monitor_rtt_plus import (
+    CONFIG_CHANNEL_NAME,
+    DATA_CHANNEL_NAME,
+    TYPE_CONFIG_ACK,
+    TYPE_SAMPLE,
+    FrameStream,
+    SampleTimeline,
+    decode_sample,
+    encode_config,
+)
 
 # 采样落盘目录（用户主目录下，跨重启持久化；历史无上限，全览/CSV 从磁盘读）
 SESSION_DIR = os.path.join(os.path.expanduser("~"), ".omni-link", "monitor-sessions")
@@ -182,6 +192,10 @@ class MonitorBackend:
         self._pause_start: dict[str, float] = {}
         # uid -> 传输模式（"swd" 轮询 / "rtt" 同步）
         self._transport: dict[str, str] = {}
+        # uid -> 最近一次选择的模式；停止采样后 status 仍能还原界面选择
+        self._last_transport: dict[str, str] = {}
+        # uid -> RTT+ 运行信息（通道、配置状态、丢帧统计）
+        self._rtt_plus: dict[str, dict] = {}
         # uid -> RTT 模式是否由本模块启动了 RTT 会话（True 时停止采样需一并停止）
         self._rtt_owned: dict[str, bool] = {}
         # uid -> 缓存的变量分组（排序+合并后的结构，避免每帧重复排序）
@@ -211,10 +225,14 @@ class MonitorBackend:
                 - "swd": SWD 轮询采样（HSS 异步模式，host 主动读 RAM）
                 - "rtt": RTT 同步模式（固件按节拍把采样数据写入 RTT up channel，
                   host 读取并解析数据帧）
+                - "rtt_plus": RTT+ 模式（host 下发变量表，固件回传带帧头的原始值）
         """
+        if transport not in ("swd", "rtt", "rtt_plus"):
+            return {"success": False, "error": f"不支持的采样模式: {transport}"}
+
         # 互斥检查：SWD 采样与 RTT 都会直接访问 target，不能同时运行；
         # RTT 模式本身复用 rtt_backend 会话（共用上行 capture 环），不需要互斥。
-        if transport != "rtt":
+        if transport == "swd":
             try:
                 from core.rtt_backend import rtt_backend
                 if rtt_backend.is_running(uid):
@@ -254,7 +272,9 @@ class MonitorBackend:
         # 同一 target；同时启动失败也能直接返回错误，而不是留下"显示运行中但没采样"
         # 的悬空状态。
         rtt_owned = False
-        if transport == "rtt":
+        variables = self._variables.get(uid, [])
+        rtt_plus_init = None
+        if transport in ("rtt", "rtt_plus"):
             try:
                 from core.rtt_backend import rtt_backend
                 already = rtt_backend.is_running(uid)
@@ -265,6 +285,19 @@ class MonitorBackend:
                 return {"success": False,
                         "error": result.get("error") or "RTT 启动失败"}
             rtt_owned = not already
+            if transport == "rtt_plus":
+                try:
+                    rtt_plus_init = self._rtt_plus_handshake(
+                        uid, variables,
+                        result.get("up_channels") or [],
+                        result.get("down_channels") or [])
+                except Exception as e:
+                    if rtt_owned:
+                        try:
+                            rtt_backend.stop(uid, "monitor")
+                        except Exception:
+                            pass
+                    return {"success": False, "error": f"RTT+ 启动失败: {e}"}
 
         with self._global_lock:
             self._rate_hz[uid] = rate_hz
@@ -273,7 +306,12 @@ class MonitorBackend:
             self._sample_counter_time[uid] = time.perf_counter()
             self._ring_buffers[uid] = RingBuffer(max_points)
             self._transport[uid] = transport
+            self._last_transport[uid] = transport
             self._rtt_owned[uid] = rtt_owned
+            if rtt_plus_init is not None:
+                self._rtt_plus[uid] = rtt_plus_init
+            else:
+                self._rtt_plus.pop(uid, None)
             # 新采样会话：重置流水线降级标志，给流水线读取一次机会
             self._pipeline_disabled.pop(uid, None)
             # 清空 CSW 缓存：确保新会话首帧重写 CSW（其他探针受影响也仅多写一次，无害）
@@ -288,7 +326,6 @@ class MonitorBackend:
             self._start_time[uid] = time.perf_counter()
             self._start_wall[uid] = time.time()  # 记录采样启动系统时间（CSV 导出用）
 
-        variables = self._variables.get(uid, [])
         # 创建会话录制器：本次采样的数据实时顺序落盘（变量集固定，变量增删时轮转文件）
         try:
             rec = self._recorders.get(uid)
@@ -311,16 +348,24 @@ class MonitorBackend:
         # 按 transport 分派采样线程：rtt 走 RTT 同步解析循环，否则走 SWD 轮询循环
         if transport == "rtt":
             target_loop = self._rtt_sample_loop
+            loop_args = (uid,)
+        elif transport == "rtt_plus":
+            target_loop = self._rtt_plus_sample_loop
+            loop_args = (uid, rtt_plus_init["start_cursor"])
         else:
             target_loop = self._sample_loop
+            loop_args = (uid,)
 
-        thread = threading.Thread(target=target_loop, args=(uid,), daemon=True,
+        thread = threading.Thread(target=target_loop, args=loop_args, daemon=True,
                                   name=f"monitor-{uid[:8]}")
         with self._global_lock:
             self._threads[uid] = thread
         thread.start()
 
-        return {"success": True, "rate_hz": rate_hz, "transport": transport}
+        result = {"success": True, "rate_hz": rate_hz, "transport": transport}
+        if rtt_plus_init is not None:
+            result["rtt_plus"] = self._public_rtt_plus_info(uid)
+        return result
 
     def stop(self, uid: str) -> dict:
         """停止采样"""
@@ -428,7 +473,7 @@ class MonitorBackend:
         return paused is not None and not paused.is_set()
 
     def get_transport(self, uid: str) -> Optional[str]:
-        """当前采样传输模式（"swd" / "rtt"）；未在采样返回 None。"""
+        """当前采样模式（"swd" / "rtt" / "rtt_plus"）；未采样返回 None。"""
         return self._transport.get(uid)
 
     # ── 目标设备控制（Run/Halt/Reset）─────────────────────────
@@ -605,36 +650,7 @@ class MonitorBackend:
                     if t_ms <= last_t_ms:
                         t_ms = last_t_ms + 0.001  # 向前推进 1μs
                     last_t_ms = t_ms
-                    sample = {"t_ms": t_ms, "values": values}
-                    pending_samples.append(sample)
-
-                    # 更新实际采样率统计
-                    cnt = self._sample_counter.get(uid, 0) + 1
-                    self._sample_counter[uid] = cnt
-                    now = time.perf_counter()
-                    last_t = self._sample_counter_time.get(uid, now)
-                    elapsed = now - last_t
-                    if elapsed >= 1.0:
-                        self._actual_rate_hz[uid] = cnt / elapsed
-                        self._sample_counter[uid] = 0
-                        self._sample_counter_time[uid] = now
-
-                    # 写入 RingBuffer
-                    # 注意：RingBuffer 定义了 __len__，空缓冲区时 bool(rb) 为 False，
-                    # 故用 is not None 判定，避免首条样本因缓冲区为空被丢弃。
-                    # values 是 list[{"id":..., "value":...}]，需转为 {id: value} 映射，
-                    # 不能用 dict(values)（会把 list-of-dict 错误转为 {'id':'value'}）。
-                    rb = self._ring_buffers.get(uid)
-                    if rb is not None:
-                        rb.push(t_ms, {item["id"]: item["value"] for item in values})
-
-                    # 实时落盘（顺序追加，buffered 写；失败仅告警不影响采样）
-                    rec = self._recorders.get(uid)
-                    if rec is not None:
-                        try:
-                            rec.append(t_ms, {item["id"]: item["value"] for item in values})
-                        except OSError as e:
-                            logger.warning(f"Monitor: 落盘写入失败: {e}")
+                    self._commit_sample(uid, t_ms, values, pending_samples)
 
                     # 批量推送，降低 WS 消息数（阈值随采样率动态放大）
                     if len(pending_samples) >= push_batch:
@@ -674,6 +690,38 @@ class MonitorBackend:
             except OSError as e:
                 logger.warning(f"Monitor: 落盘文件关闭失败: {e}")
         event_manager.log("info", f"Monitor: 采样线程退出 (probe {uid[:16]})")
+
+    def _commit_sample(self, uid: str, t_ms: float, values: list,
+                       pending_samples: list) -> None:
+        """Store one sample for all transports: RingBuffer, recorder, WS, rates.
+
+        ``values`` uses the WS shape [{"id": ..., "value": ...}, ...].
+        """
+        if not values:
+            return
+        values_map = {item["id"]: item["value"] for item in values}
+        sample = {"t_ms": t_ms, "values": values}
+        pending_samples.append(sample)
+
+        cnt = self._sample_counter.get(uid, 0) + 1
+        self._sample_counter[uid] = cnt
+        now = time.perf_counter()
+        last_t = self._sample_counter_time.get(uid, now)
+        elapsed = now - last_t
+        if elapsed >= 1.0:
+            self._actual_rate_hz[uid] = cnt / elapsed
+            self._sample_counter[uid] = 0
+            self._sample_counter_time[uid] = now
+
+        rb = self._ring_buffers.get(uid)
+        if rb is not None:
+            rb.push(t_ms, values_map)
+        rec = self._recorders.get(uid)
+        if rec is not None:
+            try:
+                rec.append(t_ms, values_map)
+            except OSError as e:
+                logger.warning(f"Monitor: 落盘写入失败: {e}")
 
     def _read_variables(self, uid: str) -> list:
         """批量读取所有变量
@@ -976,6 +1024,264 @@ class MonitorBackend:
                 "v": [[v["value"] for v in s["values"]] for s in batch["samples"]],
             })
 
+    # ── RTT+ 配置握手与采样循环 ────────────────────────────────
+
+    @staticmethod
+    def _channel_index(channels: list, name: str):
+        for ch in channels:
+            if ch.get("name") == name:
+                return int(ch.get("index", -1))
+        return None
+
+    @staticmethod
+    def _channel_names(channels: list) -> str:
+        return ", ".join(str(ch.get("name", "")) for ch in channels) or "(none)"
+
+    def _send_rtt_bytes(self, uid: str, channel: int, data: bytes,
+                        timeout: float = 0.5) -> tuple[bool, str]:
+        """Write all bytes to a down channel, tolerating partial RTT writes."""
+        from core.rtt_backend import rtt_backend
+
+        offset = 0
+        deadline = time.monotonic() + timeout
+        while offset < len(data):
+            res = rtt_backend.send(uid, data[offset:], channel)
+            if not res.get("success"):
+                return False, res.get("error") or "RTT 下行通道写入失败"
+            written = max(0, int(res.get("bytes_written") or 0))
+            if written:
+                offset += min(written, len(data) - offset)
+                continue
+            if time.monotonic() >= deadline:
+                return False, "RTT 下行通道写入超时（固件未读取配置）"
+            time.sleep(0.002)
+        return True, ""
+
+    def _rtt_plus_handshake(self, uid: str, variables: list,
+                            up_channels: list, down_channels: list) -> dict:
+        """Send the variable table and wait for its RTT+ config ACK."""
+        from core.rtt_backend import rtt_backend
+
+        up_idx = self._channel_index(up_channels, DATA_CHANNEL_NAME)
+        down_idx = self._channel_index(down_channels, CONFIG_CHANNEL_NAME)
+        if up_idx is None or down_idx is None:
+            missing = []
+            if up_idx is None:
+                missing.append(f"up `{DATA_CHANNEL_NAME}`")
+            if down_idx is None:
+                missing.append(f"down `{CONFIG_CHANNEL_NAME}`")
+            raise RuntimeError(
+                "缺少 RTT+ 通道 " + " / ".join(missing)
+                + f"；up=[{self._channel_names(up_channels)}]"
+                + f" down=[{self._channel_names(down_channels)}]")
+
+        sizes = []
+        types = []
+        entries = []
+        for var in variables:
+            if var.type not in TYPE_MAP or var.size not in (1, 2, 4):
+                raise RuntimeError(
+                    f"RTT+ 不支持变量 {var.name} 的类型/大小 ({var.type}/{var.size})")
+            entries.append((var.address, var.size))
+            sizes.append(var.size)
+            types.append(var.type)
+
+        config_seq = 1
+        frame = encode_config(entries, seq=config_seq)
+        start_cursor = int(
+            rtt_backend.get_capture_stats(uid).get("next_seq") or 0)
+        ok, error = self._send_rtt_bytes(uid, down_idx, frame)
+        if not ok:
+            raise RuntimeError(error)
+
+        stream = FrameStream(sizes)
+        deadline = time.monotonic() + 1.0
+        cursor = start_cursor
+        while time.monotonic() < deadline:
+            res = rtt_backend.read_capture(uid, since=cursor, channel=up_idx)
+            if not res.get("success"):
+                raise RuntimeError(res.get("error") or "RTT 上行读取失败")
+            if res.get("session_reset"):
+                raise RuntimeError("RTT 会话已重置")
+            for chunk in res.get("chunks") or []:
+                try:
+                    data = base64.b64decode(chunk.get("data") or "")
+                except Exception:
+                    continue
+                for ack in stream.feed(data):
+                    if ack.type == TYPE_CONFIG_ACK and ack.seq == config_seq:
+                        status = ack.payload[0] if ack.payload else 255
+                        if status != 0:
+                            raise RuntimeError(
+                                f"固件拒绝 RTT+ 变量表 (status={status})")
+                        return {
+                            "configured": True,
+                            "data_channel": DATA_CHANNEL_NAME,
+                            "config_channel": CONFIG_CHANNEL_NAME,
+                            "up_channel_index": up_idx,
+                            "down_channel_index": down_idx,
+                            "sizes": sizes,
+                            "types": types,
+                            "start_cursor": start_cursor,
+                            "missing_frames": 0,
+                            "malformed_frames": 0,
+                            "discarded_bytes": 0,
+                            "backward_jumps": 0,
+                            "capture_lost_bytes": 0,
+                            "last_error": None,
+                        }
+            new_cursor = int(res.get("cursor") or cursor)
+            if not res.get("chunks") and new_cursor == cursor:
+                time.sleep(0.01)
+            cursor = new_cursor
+        raise TimeoutError("等待 RTT+ 配置应答超时（1 s）")
+
+    def _public_rtt_plus_info(self, uid: str):
+        info = self._rtt_plus.get(uid)
+        if info is None:
+            return None
+        return {
+            "configured": bool(info.get("configured")),
+            "data_channel": info.get("data_channel"),
+            "config_channel": info.get("config_channel"),
+            "missing_frames": int(info.get("missing_frames", 0)),
+            "malformed_frames": int(info.get("malformed_frames", 0)),
+            "discarded_bytes": int(info.get("discarded_bytes", 0)),
+            "backward_jumps": int(info.get("backward_jumps", 0)),
+            "capture_lost_bytes": int(info.get("capture_lost_bytes", 0)),
+            "last_error": info.get("last_error"),
+        }
+
+    def _rtt_plus_sample_loop(self, uid: str, start_cursor: int):
+        from core.rtt_backend import rtt_backend
+
+        info = self._rtt_plus.get(uid)
+        if info is None:
+            return
+        owned = bool(self._rtt_owned.get(uid, False))
+        variables = list(self._variables.get(uid, []))
+        var_ids = [v.id for v in variables]
+        types = list(info["types"])
+        sizes = list(info["sizes"])
+        stream = FrameStream(sizes)
+        timeline = SampleTimeline()
+        pending_samples: list = []
+        cursor = start_cursor
+        was_paused = False
+        try:
+            while True:
+                running = self._running.get(uid)
+                if running is None or not running.is_set():
+                    break
+                if not backend.is_connected(uid):
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "disconnected"})
+                    break
+
+                paused = self._paused.get(uid)
+                is_paused = paused is not None and not paused.is_set()
+                if is_paused and not was_paused:
+                    # Keep draining the RTT capture so the target is not
+                    # blocked; resume on a frame boundary at the next frame.
+                    stream = FrameStream(sizes)
+                    timeline = SampleTimeline()
+                    event_manager.log("info", "Monitor RTT+: 暂停采样，排空并丢弃数据")
+                was_paused = is_paused
+
+                res = rtt_backend.read_capture(
+                    uid, since=cursor, channel=info["up_channel_index"])
+                if not res.get("success"):
+                    info["last_error"] = res.get("error") or "RTT 上行读取失败"
+                    if running is not None:
+                        running.clear()
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "rtt_stopped"})
+                    break
+                if res.get("session_reset"):
+                    info["last_error"] = "RTT 会话已重置"
+                    if running is not None:
+                        running.clear()
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "rtt_stopped"})
+                    break
+                if res.get("lost"):
+                    info["capture_lost_bytes"] = max(
+                        int(info.get("capture_lost_bytes", 0)),
+                        int(res.get("dropped_bytes") or 0))
+                    event_manager.log(
+                        "warning",
+                        f"Monitor RTT+: 上行 capture 已覆盖部分数据 "
+                        f"(dropped={res.get('dropped_bytes')}B)，尝试按帧重同步")
+
+                if not is_paused:
+                    for chunk in res.get("chunks") or []:
+                        try:
+                            data = base64.b64decode(chunk.get("data") or "")
+                        except Exception:
+                            continue
+                        for frame in stream.feed(data):
+                            if frame.type != TYPE_SAMPLE:
+                                continue
+                            timestamp_raw, decoded = decode_sample(frame, types)
+                            t_us, missing = timeline.push(frame.seq, timestamp_raw)
+                            if missing:
+                                event_manager.log(
+                                    "warning",
+                                    f"Monitor RTT+: 丢失 {missing} 个采样帧 "
+                                    f"(seq gap at {frame.seq})")
+                            values = [
+                                {"id": var_id, "value": value}
+                                for var_id, value in zip(var_ids, decoded)
+                            ]
+                            self._commit_sample(
+                                uid, t_us / 1000.0, values, pending_samples)
+                    info["missing_frames"] = timeline.missing_frames
+                    info["backward_jumps"] = timeline.backward_jumps
+                    info["malformed_frames"] = stream.malformed_frames
+                    info["discarded_bytes"] = stream.discarded_bytes
+                    if len(pending_samples) >= PUSH_BATCH:
+                        self._emit_samples(uid, pending_samples)
+                        pending_samples.clear()
+
+                cursor = int(res.get("cursor") or cursor)
+                if not res.get("running"):
+                    if running is not None:
+                        running.clear()
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "rtt_stopped"})
+                    break
+                time.sleep(0.01)
+
+            if pending_samples:
+                self._emit_samples(uid, pending_samples)
+            event_manager.log("info",
+                              f"Monitor RTT+: 采样线程退出 (probe {uid[:16]})")
+        except Exception as e:
+            logger.exception("Monitor RTT+ sample loop failed")
+            info["last_error"] = str(e)
+            running_evt = self._running.get(uid)
+            if running_evt is not None:
+                running_evt.clear()
+            event_manager.emit("monitor.error", {"uid": uid, "error": str(e)})
+        finally:
+            info["configured"] = False
+            info["missing_frames"] = timeline.missing_frames
+            info["malformed_frames"] = stream.malformed_frames
+            info["discarded_bytes"] = stream.discarded_bytes
+            info["backward_jumps"] = timeline.backward_jumps
+            if owned:
+                try:
+                    rtt_backend.stop(uid, "monitor")
+                except Exception:
+                    pass
+            self._rtt_owned.pop(uid, None)
+            rec = self._recorders.get(uid)
+            if rec is not None:
+                try:
+                    rec.close()
+                except OSError as e:
+                    logger.warning(f"Monitor: 落盘文件关闭失败: {e}")
+
     # ── RTT 同步采样循环 ──────────────────────────────────────
 
     def _rtt_sample_loop(self, uid: str):
@@ -1033,11 +1339,10 @@ class MonitorBackend:
                                        {"uid": uid, "reason": "disconnected"})
                     break
 
-                # 暂停状态：跳过读取但保持线程存活
+                # 暂停时仍排空 capture 并按帧消费，只是不提交样本；否则固件
+                # 可能因上行缓冲满而阻塞，恢复后也无法保证旧帧边界对齐。
                 paused = self._paused.get(uid)
-                if paused is not None and not paused.is_set():
-                    time.sleep(0.02)
-                    continue
+                is_paused = paused is not None and not paused.is_set()
 
                 res = rtt_backend.read_capture(uid, since=cursor, channel=0)
                 if not res.get("success"):
@@ -1053,7 +1358,8 @@ class MonitorBackend:
                     except Exception:
                         continue
                 if buf:
-                    self._parse_rtt_frames(uid, buf, pending_samples)
+                    self._parse_rtt_frames(
+                        uid, buf, pending_samples, commit=not is_paused)
                 cursor = int(res.get("cursor") or cursor)
 
                 if res.get("lost"):
@@ -1108,7 +1414,8 @@ class MonitorBackend:
                 except OSError as e:
                     logger.warning(f"Monitor: 落盘文件关闭失败: {e}")
 
-    def _parse_rtt_frames(self, uid: str, buf: bytearray, pending_samples: list):
+    def _parse_rtt_frames(self, uid: str, buf: bytearray,
+                          pending_samples: list, commit: bool = True):
         """从字节缓冲区解析 RTT 数据帧
 
         帧格式（小端）：``[t_ms:u32][n:u8][{var_id:u8, value:f32} * n]``
@@ -1131,7 +1438,7 @@ class MonitorBackend:
                 # 帧不完整，等待更多数据
                 break
 
-            values: dict = {}
+            values: list = []
             offset = 5
             for _ in range(n):
                 var_idx = buf[offset]
@@ -1139,17 +1446,11 @@ class MonitorBackend:
                 offset += 5
                 real_id = id_map.get(var_idx)
                 if real_id is not None:
-                    values[real_id] = value
+                    values.append({"id": real_id, "value": value})
 
             t_ms = float(t_ms_raw)
-            pending_samples.append({"t_ms": t_ms, "values": values})
-
-            # 写入 RingBuffer
-            # 注意：RingBuffer 定义了 __len__，空缓冲区时 bool(rb) 为 False，
-            # 故用 is not None 判定，避免首条样本因缓冲区为空被丢弃。
-            rb = self._ring_buffers.get(uid)
-            if rb is not None:
-                rb.push(t_ms, dict(values))
+            if commit:
+                self._commit_sample(uid, t_ms, values, pending_samples)
 
             # 消费已解析帧
             del buf[:frame_len]
@@ -1174,6 +1475,9 @@ class MonitorBackend:
         """
         if var_type not in TYPE_MAP:
             return {"success": False, "error": f"不支持的数据类型: {var_type}"}
+        if self.is_running(uid) and self._transport.get(uid) in ("rtt", "rtt_plus"):
+            return {"success": False,
+                    "error": "RTT/RTT+ 采样运行中不能增删变量，请先停止采样"}
         _, elem_size = TYPE_MAP[var_type]
 
         # 数组元素：计算实际地址与显示名，type/size 用元素类型/大小
@@ -1211,6 +1515,9 @@ class MonitorBackend:
         return {"success": True, "variable": self._var_to_dict(var)}
 
     def remove_variable(self, uid: str, var_id: str) -> dict:
+        if self.is_running(uid) and self._transport.get(uid) in ("rtt", "rtt_plus"):
+            return {"success": False,
+                    "error": "RTT/RTT+ 采样运行中不能增删变量，请先停止采样"}
         with self._global_lock:
             vars_list = self._variables.get(uid, [])
             before = len(vars_list)
@@ -1835,6 +2142,9 @@ class MonitorBackend:
             "running": self.is_running(uid),
             "paused": self.is_paused(uid),
             "connected": backend.is_connected(uid),
+            "transport": (self._transport.get(uid)
+                          or self._last_transport.get(uid) or "swd"),
+            "rtt_plus": self._public_rtt_plus_info(uid),
             "rate_hz": self._rate_hz.get(uid, 0),
             "actual_rate_hz": round(self._actual_rate_hz.get(uid, 0.0), 1),
             "variable_count": len(self._variables.get(uid, [])),
@@ -1893,6 +2203,7 @@ class MonitorBackend:
         # 这里只清理归属标记（停止采样时线程已处理过自己启动的会话）。
         self._rtt_owned.pop(uid, None)
         self._transport.pop(uid, None)
+        self._rtt_plus.pop(uid, None)
         self._transport_type.pop(uid, None)  # 探针断开后清除传输类型缓存，重连时重新检测
         self._pipeline_disabled.pop(uid, None)  # 同步清除流水线降级标志
         self._ring_buffers.pop(uid, None)
@@ -1915,6 +2226,8 @@ class MonitorBackend:
         self._dwarf_cache.clear()
         self._rtt_owned.clear()
         self._transport.clear()
+        self._last_transport.clear()
+        self._rtt_plus.clear()
         # 关闭并释放所有落盘器（会话文件保留在磁盘）
         for rec in self._recorders.values():
             try:

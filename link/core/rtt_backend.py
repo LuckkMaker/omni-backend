@@ -483,7 +483,7 @@ class RTTBackend:
         try:
             from core.monitor_backend import monitor_backend
             if (monitor_backend.is_running(uid)
-                    and monitor_backend.get_transport(uid) != "rtt"):
+                    and monitor_backend.get_transport(uid) not in ("rtt", "rtt_plus")):
                 return {"success": False,
                         "error": "Monitor 采样正在运行，请先停止 Monitor 再启动 RTT"}
         except Exception:

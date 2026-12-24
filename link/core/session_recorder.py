@@ -46,6 +46,13 @@ _CODE_TYPE = {v: k for k, v in _TYPE_CODE.items()}
 def _pack_value(value, typ):
     code = _TYPE_CODE.get(typ, "f")
     try:
+        # RTT legacy transports every value as f32 while Monitor keeps the
+        # variable's declared type. Coerce numeric floats before packing so
+        # integer channels are not silently replaced with zero on disk.
+        if code in "bBhHiI":
+            value = int(value)
+        elif code == "f":
+            value = float(value)
         return struct.pack("<" + code, value)
     except (struct.error, TypeError, OverflowError):
         return struct.pack("<" + code, 0)
