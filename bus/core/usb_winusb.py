@@ -824,6 +824,10 @@ class WinUsbManager:
         with self._lock:
             return self._sessions.get(session_id)
 
+    def get_session(self, session_id: str) -> WinUsbSession | None:
+        """Return the live WinUSB session for higher-level protocol transports."""
+        return self._get(session_id)
+
     def close(self, session_id: str) -> dict:
         with self._lock:
             session = self._sessions.pop(session_id, None)

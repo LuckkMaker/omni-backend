@@ -165,6 +165,13 @@ CLI 不订阅 WebSocket（零第三方依赖），所有流式数据都用"后�
 | POST | `/api/usb/winusb/transfer` | `{id, pipe, direction: in|out, length?, hex?}` |
 | POST | `/api/usb/winusb/pipe` | `{id, pipe, action: abort|flush|reset}` |
 | POST | `/api/usb/winusb/echo` | `{id, out_pipe, in_pipe, size, count, pipeline, pattern, seed}` |
+| GET | `/api/usb/dfu/devices` | 枚举 omni DFU WinUSB 设备（`0xC251:0x0018/0x001A/0x001E`） |
+| POST | `/api/usb/dfu/open` | `{id, path?, vid?, pid?, interface?, timeout_ms?}`；`interface` 省略时自动选择 DFU 接口 |
+| POST | `/api/usb/dfu/close`、GET `/api/usb/dfu/status` | 关闭会话 / 查询 `info`（protocol、transferSize、layout）与 `status`（GETSTATUS） |
+| POST | `/api/usb/dfu/detach` | `{id, timeout_ms?}`：发送 DETACH 并关闭会话，runtime 随后重新枚举为 DFU 模式 |
+| POST | `/api/usb/dfu/download` | `{id, address, dataB64, erase?}`：DfuSe 擦除/写入二进制 |
+| POST | `/api/usb/dfu/upload` | `{id, address, length}` → `{length, dataB64}` |
+| POST | `/api/usb/dfu/leave` | `{id}`：零长度 DNLOAD manifest；非 tolerant 设备随后复位 |
 
 USB 相关错误码（响应 `code` 字段，`success=false`）：
 
@@ -175,7 +182,8 @@ USB 相关错误码（响应 `code` 字段，`success=false`）：
 `case_too_large`、`case_read_failed`、`hid_unavailable`、`hid_not_found`、
 `hid_busy`、`hid_read_failed`、`hid_write_failed`、`hid_feature_failed`、
 `hid_invalid`、`winusb_unavailable`、`winusb_not_found`、`winusb_open_failed`、
-`winusb_transfer_failed`、`winusb_invalid`。
+`winusb_transfer_failed`、`winusb_invalid`、`dfu_not_found`、`dfu_not_open`、`dfu_invalid`、
+`dfu_descriptor_error`、`dfu_short_response`、`dfu_status_error`、`dfu_timeout`。
 
 ## 9. RTOS 扩展路由（protocol 1 内新增）
 
