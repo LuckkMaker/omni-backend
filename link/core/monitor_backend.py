@@ -36,6 +36,16 @@ from core.monitor_rtt_plus import (
     decode_sample,
     encode_config,
 )
+from core.monitor_jscope import (
+    JSCOPE_RTT_PLUS_CONFIG_CHANNEL,
+    JSCOPE_RTT_PLUS_DATA_CHANNEL,
+    JSCOPE_RTT_PLUS_REPLY_SIZE,
+    JScopeRttPlusStream,
+    JScopeRttStream,
+    encode_rtt_plus_config,
+    parse_jscope_rtt_channel,
+    parse_rtt_plus_reply,
+)
 
 # 采样落盘目录（用户主目录下，跨重启持久化；历史无上限，全览/CSV 从磁盘读）
 SESSION_DIR = os.path.join(os.path.expanduser("~"), ".omni-link", "monitor-sessions")
@@ -196,6 +206,8 @@ class MonitorBackend:
         self._last_transport: dict[str, str] = {}
         # uid -> RTT+ 运行信息（通道、配置状态、丢帧统计）
         self._rtt_plus: dict[str, dict] = {}
+        # uid -> RTT 旧模式若使用 J-Scope 通道，记录通道索引与类型布局
+        self._rtt_jscope: dict[str, dict] = {}
         # uid -> RTT 模式是否由本模块启动了 RTT 会话（True 时停止采样需一并停止）
         self._rtt_owned: dict[str, bool] = {}
         # uid -> 缓存的变量分组（排序+合并后的结构，避免每帧重复排序）
@@ -285,6 +297,31 @@ class MonitorBackend:
                 return {"success": False,
                         "error": result.get("error") or "RTT 启动失败"}
             rtt_owned = not already
+            jscope_rtt_init = None
+            if transport == "rtt":
+                from core.monitor_jscope import parse_jscope_rtt_channel
+                for ch in result.get("up_channels") or []:
+                    spec = parse_jscope_rtt_channel(ch.get("name"))
+                    if spec is not None:
+                        if len(spec.tokens) != len(variables):
+                            if rtt_owned:
+                                try:
+                                    rtt_backend.stop(uid, "monitor")
+                                except Exception:
+                                    pass
+                            return {
+                                "success": False,
+                                "error": (
+                                    f"J-Scope RTT 通道 {ch.get('name')} 有 "
+                                    f"{len(spec.tokens)} 个变量，但 Monitor 已添加 "
+                                    f"{len(variables)} 个；请按通道顺序添加相同数量的变量"),
+                            }
+                        jscope_rtt_init = {
+                            "spec": spec,
+                            "up_idx": int(ch.get("index", 0)),
+                            "rate_hz": rate_hz,
+                        }
+                        break
             if transport == "rtt_plus":
                 try:
                     rtt_plus_init = self._rtt_plus_handshake(
@@ -312,6 +349,13 @@ class MonitorBackend:
                 self._rtt_plus[uid] = rtt_plus_init
             else:
                 self._rtt_plus.pop(uid, None)
+            if transport == "rtt":
+                if jscope_rtt_init is not None:
+                    self._rtt_jscope[uid] = jscope_rtt_init
+                else:
+                    self._rtt_jscope.pop(uid, None)
+            else:
+                self._rtt_jscope.pop(uid, None)
             # 新采样会话：重置流水线降级标志，给流水线读取一次机会
             self._pipeline_disabled.pop(uid, None)
             # 清空 CSW 缓存：确保新会话首帧重写 CSW（其他探针受影响也仅多写一次，无害）
@@ -350,7 +394,10 @@ class MonitorBackend:
             target_loop = self._rtt_sample_loop
             loop_args = (uid,)
         elif transport == "rtt_plus":
-            target_loop = self._rtt_plus_sample_loop
+            if rtt_plus_init.get("protocol") == "jscope":
+                target_loop = self._jscope_rtt_plus_sample_loop
+            else:
+                target_loop = self._rtt_plus_sample_loop
             loop_args = (uid, rtt_plus_init["start_cursor"])
         else:
             target_loop = self._sample_loop
@@ -399,6 +446,7 @@ class MonitorBackend:
         self._start_time.pop(uid, None)
         self._pause_start.pop(uid, None)
         self._transport.pop(uid, None)
+        self._rtt_jscope.pop(uid, None)
         # 保留 ring_buffer 供回看，直到下次 start 或探针断开
         # RTT 模式：线程退出时已停止本模块启动的 RTT 会话（复用他人会话则保留）
         self._rtt_owned.pop(uid, None)
@@ -1079,6 +1127,22 @@ class MonitorBackend:
         """Send the variable table and wait for its RTT+ config ACK."""
         from core.rtt_backend import rtt_backend
 
+        jscope_up = self._channel_index(up_channels, JSCOPE_RTT_PLUS_DATA_CHANNEL)
+        jscope_down = self._channel_index(down_channels, JSCOPE_RTT_PLUS_CONFIG_CHANNEL)
+        if jscope_up is not None or jscope_down is not None:
+            if jscope_up is None or jscope_down is None:
+                missing = []
+                if jscope_up is None:
+                    missing.append(f"up `{JSCOPE_RTT_PLUS_DATA_CHANNEL}`")
+                if jscope_down is None:
+                    missing.append(f"down `{JSCOPE_RTT_PLUS_CONFIG_CHANNEL}`")
+                raise RuntimeError(
+                    "缺少 J-Scope RTT+ 通道 " + " / ".join(missing)
+                    + f"；up=[{self._channel_names(up_channels)}]"
+                    + f" down=[{self._channel_names(down_channels)}]")
+            return self._jscope_rtt_plus_handshake(
+                uid, variables, jscope_up, jscope_down)
+
         up_idx = self._channel_index(up_channels, DATA_CHANNEL_NAME)
         down_idx = self._channel_index(down_channels, CONFIG_CHANNEL_NAME)
         if up_idx is None or down_idx is None:
@@ -1162,6 +1226,99 @@ class MonitorBackend:
             cursor = new_cursor
         raise TimeoutError("等待 RTT+ 配置应答超时（1 s）")
 
+    def _drain_rtt_channel(self, uid: str, channel: int,
+                           max_wait: float = 0.08,
+                           quiet: float = 0.015) -> int:
+        """Discard already-buffered RTT bytes before a fixed-frame handshake."""
+        from core.rtt_backend import rtt_backend
+
+        cursor = 0
+        now = time.monotonic()
+        deadline = now + max_wait
+        quiet_until = now + quiet
+        while time.monotonic() < deadline:
+            res = rtt_backend.read_capture(uid, since=cursor, channel=channel)
+            if not res.get("success"):
+                break
+            new_cursor = int(res.get("cursor") or cursor)
+            now = time.monotonic()
+            if new_cursor != cursor:
+                cursor = new_cursor
+                quiet_until = now + quiet
+            if now >= quiet_until:
+                break
+            time.sleep(0.005)
+        return cursor
+
+    def _jscope_rtt_plus_handshake(self, uid: str, variables: list,
+                                   up_idx: int, down_idx: int) -> dict:
+        """J-Scope RTT-Plus: raw symbol table + 256-byte zero reply."""
+        from core.rtt_backend import rtt_backend
+        import base64
+
+        entries = [(int(v.address), int(v.size)) for v in variables]
+        frame = encode_rtt_plus_config(entries)
+        # Old samples may still be in the target RTT ring from an earlier
+        # session; drain them before sending the new symbol table.
+        cursor = self._drain_rtt_channel(uid, up_idx)
+        ok, error = self._send_rtt_bytes(uid, down_idx, frame)
+        if not ok:
+            raise RuntimeError(error)
+
+        acc = bytearray()
+        deadline = time.monotonic() + 1.0
+        zero_reply = b"\0" * JSCOPE_RTT_PLUS_REPLY_SIZE
+        while time.monotonic() < deadline:
+            res = rtt_backend.read_capture(uid, since=cursor, channel=up_idx)
+            if not res.get("success"):
+                raise RuntimeError(res.get("error") or "RTT 上行读取失败")
+            if res.get("session_reset"):
+                raise RuntimeError("RTT 会话已重置")
+            for chunk in res.get("chunks") or []:
+                try:
+                    data = base64.b64decode(chunk.get("data") or "")
+                except Exception:
+                    continue
+                acc.extend(data)
+                pos = acc.find(zero_reply)
+                if pos >= 0:
+                    good, message = parse_rtt_plus_reply(bytes(acc[pos:pos + 256]))
+                    if not good:
+                        raise RuntimeError(f"J-Scope RTT+ 配置失败: {message}")
+                    tail = bytes(acc[pos + 256:])
+                    chunk_seq = int(chunk.get("seq") or 0)
+                    start_after = (chunk_seq + 1) if chunk_seq else int(
+                        res.get("cursor") or cursor)
+                    sizes = [int(v.size) for v in variables]
+                    types = [v.type for v in variables]
+                    return {
+                        "configured": True,
+                        "protocol": "jscope",
+                        "data_channel": JSCOPE_RTT_PLUS_DATA_CHANNEL,
+                        "config_channel": JSCOPE_RTT_PLUS_CONFIG_CHANNEL,
+                        "up_channel_index": up_idx,
+                        "down_channel_index": down_idx,
+                        "sizes": sizes,
+                        "types": types,
+                        "start_cursor": start_after,
+                        "pending_bytes": tail,
+                        "missing_frames": 0,
+                        "malformed_frames": 0,
+                        "discarded_bytes": 0,
+                        "backward_jumps": 0,
+                        "capture_lost_bytes": 0,
+                        "last_error": None,
+                    }
+            new_cursor = int(res.get("cursor") or cursor)
+            if not res.get("chunks") and new_cursor == cursor:
+                time.sleep(0.01)
+            cursor = new_cursor
+        if len(acc) >= JSCOPE_RTT_PLUS_REPLY_SIZE:
+            good, message = parse_rtt_plus_reply(bytes(acc[:JSCOPE_RTT_PLUS_REPLY_SIZE]))
+            if not good:
+                raise RuntimeError(f"J-Scope RTT+ 配置失败: {message}")
+        raise TimeoutError("等待 J-Scope RTT+ 配置应答超时（1 s）")
+
     def _public_rtt_plus_info(self, uid: str):
         info = self._rtt_plus.get(uid)
         if info is None:
@@ -1177,6 +1334,122 @@ class MonitorBackend:
             "capture_lost_bytes": int(info.get("capture_lost_bytes", 0)),
             "last_error": info.get("last_error"),
         }
+
+    def _jscope_rtt_plus_sample_loop(self, uid: str, start_cursor: int):
+        """Consume fixed-width J-Scope RTT-Plus samples (no header/seq)."""
+        from core.rtt_backend import rtt_backend
+        import base64
+
+        info = self._rtt_plus.get(uid)
+        if info is None:
+            return
+        owned = bool(self._rtt_owned.get(uid, False))
+        variables = list(self._variables.get(uid, []))
+        var_ids = [v.id for v in variables]
+        types = list(info["types"])
+        stream = JScopeRttPlusStream(types)
+        timeline = SampleTimeline()
+        pending_samples: list = []
+        cursor = start_cursor
+        seq = 0
+
+        def consume(frames):
+            nonlocal seq
+            for timestamp_raw, decoded in frames:
+                t_us, _missing = timeline.push(seq, timestamp_raw)
+                seq += 1
+                values = [
+                    {"id": var_id, "value": value}
+                    for var_id, value in zip(var_ids, decoded)
+                ]
+                self._commit_sample(uid, t_us / 1000.0, values, pending_samples)
+
+        initial = bytes(info.pop("pending_bytes", b""))
+        if initial:
+            consume(stream.feed(initial))
+        try:
+            while True:
+                running = self._running.get(uid)
+                if running is None or not running.is_set():
+                    break
+                if not backend.is_connected(uid):
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "disconnected"})
+                    break
+                paused = self._paused.get(uid)
+                is_paused = paused is not None and not paused.is_set()
+                res = rtt_backend.read_capture(
+                    uid, since=cursor, channel=info["up_channel_index"])
+                if not res.get("success"):
+                    info["last_error"] = res.get("error") or "RTT 上行读取失败"
+                    if running is not None:
+                        running.clear()
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "rtt_stopped"})
+                    break
+                if res.get("session_reset"):
+                    info["last_error"] = "RTT 会话已重置"
+                    if running is not None:
+                        running.clear()
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "rtt_stopped"})
+                    break
+                if res.get("lost"):
+                    info["capture_lost_bytes"] = max(
+                        int(info.get("capture_lost_bytes", 0)),
+                        int(res.get("dropped_bytes") or 0))
+                    event_manager.log(
+                        "warning",
+                        f"Monitor J-Scope RTT+: 上行 capture 已覆盖部分数据 "
+                        f"(dropped={res.get('dropped_bytes')}B)")
+                for chunk in res.get("chunks") or []:
+                    try:
+                        data = base64.b64decode(chunk.get("data") or "")
+                    except Exception:
+                        continue
+                    frames = stream.feed(data)
+                    if not is_paused:
+                        consume(frames)
+                cursor = int(res.get("cursor") or cursor)
+                info["missing_frames"] = 0
+                info["backward_jumps"] = timeline.backward_jumps
+                info["malformed_frames"] = stream.malformed_frames
+                info["discarded_bytes"] = stream.discarded_bytes
+                if len(pending_samples) >= PUSH_BATCH:
+                    self._emit_samples(uid, pending_samples)
+                    pending_samples.clear()
+                if not res.get("running"):
+                    if running is not None:
+                        running.clear()
+                    event_manager.emit("monitor.stopped",
+                                       {"uid": uid, "reason": "rtt_stopped"})
+                    break
+                if not res.get("truncated"):
+                    self._wait_rtt_capture(
+                        rtt_backend, uid, cursor, 0.05, is_paused)
+            if pending_samples:
+                self._emit_samples(uid, pending_samples)
+            event_manager.log(
+                "info", f"Monitor J-Scope RTT+: 采样线程退出 (probe {uid[:16]})")
+        except Exception as e:
+            logger.exception("Monitor J-Scope RTT+ sample loop failed")
+            running_evt = self._running.get(uid)
+            if running_evt is not None:
+                running_evt.clear()
+            event_manager.emit("monitor.error", {"uid": uid, "error": str(e)})
+        finally:
+            if owned:
+                try:
+                    rtt_backend.stop(uid, "monitor")
+                except Exception:
+                    pass
+            self._rtt_owned.pop(uid, None)
+            rec = self._recorders.get(uid)
+            if rec is not None:
+                try:
+                    rec.close()
+                except OSError as e:
+                    logger.warning(f"Monitor: 落盘文件关闭失败: {e}")
 
     def _rtt_plus_sample_loop(self, uid: str, start_cursor: int):
         from core.rtt_backend import rtt_backend
@@ -1348,6 +1621,13 @@ class MonitorBackend:
         # 会话由 start() 同步建立：True=本模块启动（停止采样时一并停止），
         # False=复用 RTT 页面/CLI 已有会话（停止采样后保持运行）。
         owned = bool(self._rtt_owned.get(uid, False))
+        jinfo = self._rtt_jscope.get(uid)
+        jstream = (
+            JScopeRttStream(jinfo["spec"], rate_hz=float(jinfo.get("rate_hz") or 1000.0))
+            if jinfo is not None else None
+        )
+        jvariables = list(self._variables.get(uid, [])) if jinfo is not None else []
+        up_idx = int(jinfo["up_idx"]) if jinfo is not None else 0
         # 帧解析缓冲：不完整帧缓存剩余字节等下一批
         buf = bytearray()
         pending_samples: list = []
@@ -1362,7 +1642,9 @@ class MonitorBackend:
 
             event_manager.log(
                 "info",
-                f"Monitor RTT: 开始采样 (up channel 0, owned={owned})")
+                f"Monitor RTT: 开始采样 "
+                f"(up channel {up_idx}"
+                f"{', J-Scope' if jinfo is not None else ''}, owned={owned})")
 
             while True:
                 running = self._running.get(uid)
@@ -1378,7 +1660,7 @@ class MonitorBackend:
                 paused = self._paused.get(uid)
                 is_paused = paused is not None and not paused.is_set()
 
-                res = rtt_backend.read_capture(uid, since=cursor, channel=0)
+                res = rtt_backend.read_capture(uid, since=cursor, channel=up_idx)
                 if not res.get("success"):
                     # capture 已被清理（断开/重启），采样无法继续
                     running.clear()
@@ -1388,10 +1670,22 @@ class MonitorBackend:
 
                 for chunk in res.get("chunks") or []:
                     try:
-                        buf.extend(base64.b64decode(chunk.get("data") or ""))
+                        data = base64.b64decode(chunk.get("data") or "")
                     except Exception:
                         continue
-                if buf:
+                    if jstream is not None:
+                        frames = jstream.feed(data)
+                        if not is_paused:
+                            for t_ms, vals in frames:
+                                values = [
+                                    {"id": var.id, "value": value}
+                                    for var, value in zip(jvariables, vals)
+                                ]
+                                self._commit_sample(
+                                    uid, t_ms, values, pending_samples)
+                    else:
+                        buf.extend(data)
+                if jstream is None and buf:
                     self._parse_rtt_frames(
                         uid, buf, pending_samples, commit=not is_paused)
                 cursor = int(res.get("cursor") or cursor)
@@ -1419,7 +1713,7 @@ class MonitorBackend:
                         rtt_backend, uid, cursor, 0.05, is_paused)
 
             # 线程退出前：尝试解析残留缓冲并刷出未推送样本
-            if buf:
+            if jstream is None and buf:
                 self._parse_rtt_frames(uid, buf, pending_samples)
             if pending_samples:
                 self._emit_samples(uid, pending_samples)
