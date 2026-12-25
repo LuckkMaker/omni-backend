@@ -54,7 +54,9 @@ def parse_rtt_plus_reply(data: bytes) -> tuple[bool, str | None]:
     if data[0] == 0:
         return True, None
     raw = bytes(data).split(b"\0", 1)[0]
-    message = raw.decode("utf-8", "replace") or "firmware rejected J-Scope config"
+    if not raw or len(raw) > 128 or any(b < 32 or b > 126 for b in raw):
+        return False, "firmware returned a non-text reply"
+    message = raw.decode("ascii") or "firmware rejected J-Scope config"
     return False, message
 
 

@@ -1314,10 +1314,18 @@ class MonitorBackend:
                 time.sleep(0.01)
             cursor = new_cursor
         if len(acc) >= JSCOPE_RTT_PLUS_REPLY_SIZE:
-            good, message = parse_rtt_plus_reply(bytes(acc[:JSCOPE_RTT_PLUS_REPLY_SIZE]))
-            if not good:
-                raise RuntimeError(f"J-Scope RTT+ 配置失败: {message}")
-        raise TimeoutError("等待 J-Scope RTT+ 配置应答超时（1 s）")
+            first = bytes(acc[:JSCOPE_RTT_PLUS_REPLY_SIZE])
+            # Only surface a firmware text error when the reply really looks like
+            # a text reply. Stale RTT sample bytes must not leak binary garbage
+            # into the UI error message.
+            if 32 <= first[0] <= 126 and b"\0" in first:
+                good, message = parse_rtt_plus_reply(first)
+                if not good:
+                    raise RuntimeError(f"J-Scope RTT+ 配置失败: {message}")
+        raise TimeoutError(
+            "等待 J-Scope RTT+ 配置应答超时（1 s）；请确认固件已实现 "
+            "JScope_Data_t/JScope_Config 协议、ELF 与已烧录固件一致，"
+            "并已复位运行目标")
 
     def _public_rtt_plus_info(self, uid: str):
         info = self._rtt_plus.get(uid)
