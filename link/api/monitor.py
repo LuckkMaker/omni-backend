@@ -102,6 +102,9 @@ def remove_variable(uid: str, var_id: str):
     """移除监视变量"""
     result = monitor_backend.remove_variable(uid, var_id)
     if not result["success"]:
+        error = result.get("error", "")
+        if error:
+            raise HTTPException(status_code=409, detail=error)
         raise HTTPException(status_code=404, detail="Variable not found")
     return result
 
