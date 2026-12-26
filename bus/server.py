@@ -39,6 +39,7 @@ from api import usb_hid
 from api import usb_tests
 from api import usb_winusb
 from core.events import event_manager
+from core.stream_hub import stream_hub
 
 from common import omni_service
 
@@ -57,6 +58,7 @@ async def lifespan(app: FastAPI):
     """应用生命周期"""
     loop = asyncio.get_event_loop()
     event_manager.set_loop(loop)
+    stream_hub.set_loop(loop)
 
     logger.info("OMNI Bus backend started")
 
@@ -101,6 +103,11 @@ omni_service.install_shutdown(app, SERVICE_NAME)
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await event_manager.handle_websocket(websocket)
+
+
+@app.websocket("/ws/stream")
+async def stream_websocket_endpoint(websocket: WebSocket):
+    await stream_hub.handle_websocket(websocket)
 
 
 @app.get("/api/health")

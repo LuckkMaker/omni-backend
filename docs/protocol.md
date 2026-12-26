@@ -83,6 +83,63 @@ CLI 不订阅 WebSocket（零第三方依赖），所有流式数据都用"后�
   `{cleared_bytes, cleared_chunks, oldest_seq, next_seq}`。seq 不重置（避免其它客户端误判
   `session_reset`）；清空后落后游标的读端得到 `lost=true` + 空数据。
 
+### 4.1 StreamHub WebSocket（`/ws/stream`，协议 v1 内新增）
+
+`/ws/stream` 是独立的实时流订阅端点，**不是旧 `/ws`**。旧 `/ws` 的 JSON 事件、广播语义、旧二进制帧（`[type:1][seq:4][len:4]`）与现有生产者/前端全部保持兼容；StreamHub 只向 `/ws/stream` 上显式订阅且匹配的连接投递新帧。
+
+#### 连接与文本控制
+
+连接建立后服务器先发一条 JSON 文本：
+
+```json
+{"event":"stream.hello","data":{"protocol":1,"max_batch_bytes":1048576,"max_id_bytes":128,"queue_capacity_batches":128,"queue_max_bytes":4194304}}
+```
+
+- 客户端 → 服务器只支持 JSON 文本消息：`{"action":"<name>","request_id":<可选>,"...":...}`；`request_id`（建议 int/string）在对应回执中原样回显。
+- 服务器控制回执统一为 `{"event":"<event>","data":{...}}`；数据批次为二进制帧（见下）。
+
+| action | 请求字段 | 服务器响应 event | data 字段 |
+|---|---|---|---|
+| `stream.subscribe` | `topics`: 非空 string[] | `stream.subscribed` | `request_id`, `subscriptions`（当前订阅模式排序/去重列表） |
+| `stream.unsubscribe` | `topics`: 非空 string[] | `stream.unsubscribed` | `request_id`, `subscriptions` |
+| `stream.stats` | 无 | `stream.stats` | `request_id`, `queued_batches`, `queued_bytes`, `dropped_batches`, `dropped_bytes`, `subscriptions`, `queue_capacity_batches`, `queue_max_bytes` |
+| `stream.ping` | 无 | `stream.pong` | `timestamp`（ISO 本地时间字符串，同旧 `/ws` 风格） |
+| 未知 action | — | `stream.error` | `request_id`, `code`, `message` |
+
+- 订阅 topic 为 `"<session>/<channel>"`，恰好一个 `/`；两段分别为非空字面量或单独的 `*` 通配符。`*/*` 表示全部；`serial:COM3/*` 表示该 session 所有 channel；`*/raw` 表示所有 session 的 raw。不支持部分通配符/多个 `/`。
+- `topics` 必须是非空列表；`stream.subscribe` 对当前集合做并集去重，`stream.unsubscribe` 移除给定模式（不存在则静默忽略）；非法 topics 整批拒绝且不改变现有订阅。
+- 错误码：`invalid-json`（非法 JSON/非对象；`request_id` 为 `null`）、`invalid-action`（action 缺失/非字符串/未知）、`invalid-topics`（列表/模式非法）。收到错误后连接保持可用。
+- 初始无订阅（必须显式订阅）；订阅/退订/查询统计可随时进行；断开后服务器的连接状态、队列、订阅和 writer 全部清理。
+
+#### 二进制 DATA 批次帧
+
+固定 28 字节 **little-endian** 头 + UTF-8 session + UTF-8 channel + payload，无对齐填充：
+
+| 偏移 | 大小 | 字段 | 值/范围 |
+|---:|---:|---|---|
+| 0 | 4 | magic | ASCII `OMS1` |
+| 4 | 1 | version | `1`（不等于 1 客户端应跳过/报协议版本不兼容） |
+| 5 | 1 | frame_type | `1` = DATA 批次；其它值保留，客户端忽略未知类型 |
+| 6 | 2 | flags | v1 保留，必须为 `0`；客户端忽略未知位 |
+| 8 | 4 | seq | 每个 `(session, channel)` 独立、从 1 单调递增的 u32（回绕到 1） |
+| 12 | 8 | timestamp_ns | 批次采集时间，Unix epoch 纳秒（u64）；生产者可显式传入或由 hub 用发布时间 |
+| 20 | 2 | session_len | UTF-8 session 字节数（1..128） |
+| 22 | 2 | channel_len | UTF-8 channel 字节数（1..128） |
+| 24 | 4 | payload_len | payload 字节数（0..1048576） |
+| 28 | session_len | session | UTF-8，不含 `/`、`*` |
+| … | channel_len | channel | UTF-8，不含 `/`、`*` |
+| … | payload_len | payload | 原始二进制批次（由上层解码器解释） |
+
+Python 打包/解包格式：`struct.Struct("<4sBBHIQHHI")`，`size=28`。`payload_len` 必须等于剩余字节数；超限（payload>1 MiB、ID>128B、非法字符）由 `publish` 拒绝且不分配 seq。
+
+#### 有界队列、背压与丢弃计数
+
+- 每个订阅连接有独立 writer 与有界队列：默认上限 **128 个编码帧** 或 **4 MiB 编码帧字节**（含 28B 头、ID、payload）。`stream.stats.queued_batches/queued_bytes` 为当前深度。
+- 新帧到达时若加入将超过任一边界：循环丢弃队列中最旧的帧直到新帧能容纳，再追加新帧（**丢最旧、保留最新**）；每丢一帧 `dropped_batches += 1`、`dropped_bytes += 该编码帧长度`。两计数是该连接生命周期累计，不因订阅变化/队列排空重置。
+- 数据帧由该连接的 writer 顺序发送；控制文本经同一 socket 发送锁串行回执，不进入数据队列、不会被丢弃。`publish` 不在 socket 上等待；慢连接只触发自己的队列丢弃，不阻塞其它连接。
+- 客户端可通过 `seq` 缺口与 `stream.stats.dropped_*` 判断/统计丢批；本版不主动推送 `stream.dropped` 控制事件。
+- 本步不提供 ring buffer/cursor/持久化/录制；这些由后续流消费者/录制步骤实现，旧 `/ws` 仍由 EventManager 单独维护。
+
 ## 5. 错误约定
 
 - HTTP 4xx/5xx 的 `detail` 直接展示给用户，命令退出码 1。
