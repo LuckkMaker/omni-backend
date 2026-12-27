@@ -1,13 +1,13 @@
 """OMNI 后端共享基础设施。
 
-只放两个后端（``link`` / ``bus``）真正共享的最小集：
+只放后端服务真正共享的最小集：
 
 - 状态目录与登记表（``backend.json``）的读写；
 - ``/api/health`` 的公共字段；
 - ``/api/system/shutdown`` 优雅关停（含看门狗）。
 
-**两个服务互不 import**，只允许各自 import 本模块；本模块不 import ``link``/``bus``
-的任何代码，也不引入 Electron/Node 相关依赖。
+各服务互不 import，只允许各自 import 本模块；本模块不 import 任何服务的代码，
+也不引入 Electron/Node 相关依赖。
 """
 
 # 注意：本模块**不能**启用 ``from __future__ import annotations``。
@@ -27,11 +27,13 @@ logger = logging.getLogger("omni.service")
 REGISTRY_FILENAME = "backend.json"
 
 #: 服务名 → (状态目录环境变量, 默认目录名)
-#: link 沿用历史变量 ``OMNI_STATE_DIR`` / ``omni-link``（CLI 与 Electron 已按此实现），
-#: bus 用独立变量与目录，避免两个服务的登记表互相覆盖。
+#: link 沿用历史变量 ``OMNI_STATE_DIR`` / ``omni-link``（CLI 与 Electron 已按此实现）；
+#: 其余服务各自使用独立变量与目录，避免登记表互相覆盖。
 SERVICE_ENV: dict[str, tuple[str, str]] = {
     "link": ("OMNI_STATE_DIR", "omni-link"),
     "bus": ("OMNI_BUS_STATE_DIR", "omni-bus"),
+    "esp": ("OMNI_ESP_STATE_DIR", "omni-esp"),
+    "motor": ("OMNI_MOTOR_STATE_DIR", "omni-motor"),
 }
 
 

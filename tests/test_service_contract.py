@@ -2,7 +2,7 @@
 # OMNI Backend
 # Copyright (c) 2026 LuckkMaker
 # SPDX-License-Identifier: MIT
-"""两个服务共用的契约测试。
+"""后端服务共用的契约测试。
 
 覆盖 docs/protocol.md 里“任何后端都必须满足”的部分：
 
@@ -13,7 +13,7 @@
 5. ``POST /api/system/shutdown`` 后进程在宽限期内退出；
 6. 进程退出后登记表被清理。
 
-1/2/5/6 需要真正起进程，交给 ``scripts/selfcheck.py``（同一套断言，两个服务复用）；
+1/2/5/6 需要真正起进程，交给 ``scripts/selfcheck.py``（同一套断言，已落地服务复用）；
 3/4 的纯函数部分（``common/omni_service.py``）在本文件里直接单测，跑得快。
 
 运行::
@@ -32,10 +32,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / "scripts"
-SERVICES = ("link", "bus")
+SERVICES = ("link", "bus", "esp", "motor")
+# motor 已落地；esp 在 step-m27-04 落地后再加入启动自检。
+STARTUP_SERVICES = ("link", "bus", "motor")
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -65,7 +68,7 @@ class OmniServiceUnitTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_state_dir_uses_env_override(self):
-        """OMNI_STATE_DIR / OMNI_BUS_STATE_DIR 必须能覆盖默认用户目录。"""
+        """每个服务的状态目录环境变量都必须能覆盖默认用户目录。"""
         for service in SERVICES:
             with self.subTest(service=service):
                 env_var, default_name = omni_service.SERVICE_ENV[service]
@@ -76,7 +79,7 @@ class OmniServiceUnitTest(unittest.TestCase):
                 self.assertEqual(omni_service.state_dir(env_var, default_name), str(self.tmp))
 
     def test_registry_path_per_service(self):
-        """两个服务的登记表必须落在各自目录，文件名固定 backend.json。"""
+        """四个服务的登记表必须落在各自目录，文件名固定 backend.json。"""
         paths = {}
         for service in SERVICES:
             os.environ[_state_env(service)] = str(self.tmp / service)
@@ -84,6 +87,7 @@ class OmniServiceUnitTest(unittest.TestCase):
             self.assertEqual(path.name, "backend.json")
             self.assertEqual(path.parent, self.tmp / service)
             paths[service] = path
+        self.assertEqual(len(set(paths.values())), len(SERVICES))
         self.assertNotEqual(paths["link"], paths["bus"])
 
     def test_unknown_service_rejected(self):
@@ -107,6 +111,16 @@ class OmniServiceUnitTest(unittest.TestCase):
         self.assertEqual(payload["status"], "ok")
         self.assertEqual(payload["protocol"], 1)
         self.assertEqual(payload["pid"], os.getpid())
+
+    def test_all_service_identities_have_health_payload(self):
+        for service in SERVICES:
+            with self.subTest(service=service):
+                payload = omni_service.health_payload(service, "1.2.3", 1)
+                self.assertEqual(payload["status"], "ok")
+                self.assertEqual(payload["service"], service)
+                self.assertEqual(payload["version"], "1.2.3")
+                self.assertEqual(payload["protocol"], 1)
+                self.assertEqual(payload["pid"], os.getpid())
 
     def test_publish_then_unpublish(self):
         os.environ[_state_env("link")] = str(self.tmp)
@@ -132,6 +146,37 @@ class OmniServiceUnitTest(unittest.TestCase):
         omni_service.unpublish_runtime("link")
         self.assertTrue(path.is_file())
 
+    def test_publish_then_unpublish_all_services(self):
+        for service in SERVICES:
+            with self.subTest(service=service):
+                os.environ[_state_env(service)] = str(self.tmp / service)
+                omni_service.publish_runtime(service, "0.0.1", 1, "127.0.0.1", 43210)
+                path = Path(omni_service.registry_path(service))
+                self.assertTrue(path.is_file())
+                data = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(data["service"], service)
+                self.assertEqual(data["pid"], os.getpid())
+                omni_service.unpublish_runtime(service)
+                self.assertFalse(path.exists())
+
+    def test_install_shutdown_registers_route_and_grace(self):
+        class _FakeApp:
+            def __init__(self):
+                self.state = SimpleNamespace()
+                self.routes = {}
+
+            def post(self, path):
+                def decorator(fn):
+                    self.routes[path] = fn
+                    return fn
+
+                return decorator
+
+        app = _FakeApp()
+        omni_service.install_shutdown(app, "motor", grace_s=7.5)
+        self.assertIn("/api/system/shutdown", app.routes)
+        self.assertEqual(app.state.shutdown_grace_s, 7.5)
+
 
 def _deps_available(service: str) -> tuple[bool, str]:
     """检查当前解释器能否 import 该服务的运行时依赖。
@@ -144,8 +189,10 @@ def _deps_available(service: str) -> tuple[bool, str]:
             "fastapi", "uvicorn", "pyocd",
             "capstone", "cmsis_pack_manager", "intelhex", "jinja2", "yaml",
         ]
-    else:
+    elif service == "bus":
         required = ["fastapi", "uvicorn", "serial", "pymodbus"]
+    else:
+        required = ["fastapi", "uvicorn", "serial", "websockets"]
     saved = list(sys.path)
     sys.path.insert(0, str(REPO_ROOT / service))
     try:
@@ -159,7 +206,7 @@ class ServiceStartupContractTest(unittest.TestCase):
     """真正的端到端契约：起进程 → health → 登记表 → shutdown → 清理。"""
 
     def test_services_start_and_shutdown(self):
-        for service in SERVICES:
+        for service in STARTUP_SERVICES:
             with self.subTest(service=service):
                 ok, missing = _deps_available(service)
                 if not ok:

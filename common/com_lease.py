@@ -1,4 +1,4 @@
-"""Cross-service COM port lease shared by link (esptool) and bus (serial)."""
+"""Cross-service COM port lease shared by backend services."""
 
 from __future__ import annotations
 

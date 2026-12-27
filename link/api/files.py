@@ -109,7 +109,7 @@ def read_hex(file_path: str):
 def parse_intel_hex(file_path: str) -> dict:
     """解析 Intel HEX 为 {base_address, data(bytes), size}。
 
-    供本模块路由与 ``omni_tools.session`` 复用，保证上位机各处解析结果一致。
+    供本模块路由复用，保证上位机各处解析结果一致。
     """
     base_addr = 0
     min_addr = None

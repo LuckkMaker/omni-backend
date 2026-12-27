@@ -28,5 +28,5 @@ typing-extensions>=4.16.0
 # ── FLM → FLASH_ALGO 转换工具依赖 ──────────────────────────
 jinja2>=3.1.0
 
-# ── OMNI Tool 上位机（boot 自升级，CDC 串口） ──────────────
+# ── ESP USB Serial/JTAG 通道扫描（esptool 由用户环境提供） ──
 pyserial>=3.5
