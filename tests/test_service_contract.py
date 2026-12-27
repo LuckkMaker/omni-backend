@@ -37,8 +37,8 @@ from types import SimpleNamespace
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / "scripts"
 SERVICES = ("link", "bus", "esp", "motor")
-# motor 已落地；esp 在 step-m27-04 落地后再加入启动自检。
-STARTUP_SERVICES = ("link", "bus", "motor")
+# 四个服务均已落地；启动自检逐个检查（esp 不含 ARM 探针依赖）。
+STARTUP_SERVICES = ("link", "bus", "motor", "esp")
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -191,8 +191,10 @@ def _deps_available(service: str) -> tuple[bool, str]:
         ]
     elif service == "bus":
         required = ["fastapi", "uvicorn", "serial", "pymodbus"]
-    else:
+    elif service == "motor":
         required = ["fastapi", "uvicorn", "serial", "websockets"]
+    else:
+        required = ["fastapi", "uvicorn", "serial"]
     saved = list(sys.path)
     sys.path.insert(0, str(REPO_ROOT / service))
     try:

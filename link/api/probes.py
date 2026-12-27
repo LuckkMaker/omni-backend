@@ -7,7 +7,6 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from core.pyocd_backend import backend, ProbeState
-from core.esp_backend import esp_backend
 from core.events import event_manager
 from core import backend_peers
 from core import database, pack_manager
@@ -141,9 +140,6 @@ async def list_probes(refresh: bool = False):
         probes = await asyncio.to_thread(backend.get_probe_states)
     else:
         probes = backend.get_cached_probe_states()
-    # ESP USB Serial/JTAG channels are read-only serial/esptool channels;
-    # they are listed here for discovery but never enter the pyOCD backend.
-    probes = [*probes, *esp_backend.list_channels()]
     return {"probes": probes}
 
 

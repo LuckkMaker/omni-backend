@@ -17,7 +17,7 @@ from typing import Callable, Iterable
 
 try:
     from common import com_lease
-except ImportError:  # direct link/tests imports put only link/ on sys.path
+except ImportError:  # direct esp/tests imports put only esp/ on sys.path
     import sys
     from pathlib import Path
 
@@ -204,10 +204,10 @@ class EspSerialJtagBackend:
             raise EspError(
                 "未找到 esptool：设置 OMNI_ESPTOOL，或安装 ESP-IDF Python 环境", 503)
         port = args[args.index("--port") + 1] if "--port" in args else ""
-        lease_owner = f"link:esp:{uid}:{os.getpid()}" if port else ""
+        lease_owner = f"esp:esp:{uid}:{os.getpid()}" if port else ""
         if lease_owner:
             try:
-                com_lease.acquire(port, lease_owner, "link", "flash")
+                com_lease.acquire(port, lease_owner, "esp", "flash")
             except com_lease.ComLeaseError as exc:
                 with self._busy_guard:
                     self._busy.discard(uid)

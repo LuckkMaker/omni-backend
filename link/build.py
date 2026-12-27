@@ -101,7 +101,6 @@ HIDDEN_IMPORTS = [
     "pyocd.debug.svd.loader",
     # App modules
     "api.probes",
-    "api.esp",
     "api.flash",
     "api.targets",
     "api.files",
@@ -111,7 +110,6 @@ HIDDEN_IMPORTS = [
     "api.monitor",
     "api.tools",
     "core.pyocd_backend",
-    "core.esp_backend",
     "core.events",
     "core.probe_monitor",
     "core.interface",
@@ -121,12 +119,6 @@ HIDDEN_IMPORTS = [
     "core.database",
     "core.map_parser",
     "core.command_examples",
-    "common.com_lease",
-    "serial",
-    "serial.tools",
-    "serial.tools.list_ports",
-    "serial.tools.list_ports_windows",
-    "serial.serialwin32",
     # ELF 解析依赖
     "elftools.elf.elffile",
     "elftools.elf.sections",

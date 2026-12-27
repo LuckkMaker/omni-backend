@@ -1,4 +1,4 @@
-# OMNI 后端协议（v1）
+# OMNI 后端协议（link protocol 2；bus / esp / motor protocol 1）
 
 本文件是 **协议唯一来源**。GUI（omni-link / omni-bus）与 CLI（omni-cli）都按这里
 的约定与后端通信；`omni-cli/docs/backend-protocol.md` 只是指向本文件的一行链接，
@@ -15,8 +15,10 @@
 
 | 服务 | 注册表文件 | 环境变量覆盖 |
 | --- | --- | --- |
-| `link`（探针/烧录/RTT/调试） | `%LOCALAPPDATA%\omni-link\backend.json` | `OMNI_STATE_DIR` |
+| `link`（ARM 探针/烧录/RTT/调试；不再含 ESP） | `%LOCALAPPDATA%\omni-link\backend.json` | `OMNI_STATE_DIR` |
 | `bus`（串口/网络/Modbus/USB） | `%LOCALAPPDATA%\omni-bus\backend.json` | `OMNI_BUS_STATE_DIR` |
+| `esp`（ESP USB Serial/JTAG / esptool） | `%LOCALAPPDATA%\omni-esp\backend.json` | `OMNI_ESP_STATE_DIR` |
+| `motor`（电机协议/控制/遥测/参数/诊断） | `%LOCALAPPDATA%\omni-motor\backend.json` | `OMNI_MOTOR_STATE_DIR` |
 
 - 非 Windows：`$XDG_STATE_HOME/<service>`（默认 `~/.local/state/<service>`）。
 - 文件名固定 `backend.json`；写入是原子的（临时文件 + `os.replace`）。
@@ -30,8 +32,8 @@
   "pid": 17904,
   "host": "127.0.0.1",
   "port": 57123,
-  "version": "0.3.2",
-  "protocol": 1,
+  "version": "1.0.0",
+  "protocol": 2,
   "started_at": "2026-11-17T07:19:48+00:00"
 }
 ```
@@ -53,19 +55,21 @@
 ## 2. 协议版本与兼容
 
 - 后端在 `GET /api/health` 返回 `{status, pid, service, version, protocol, ws_connections}`。
-- `protocol` 是整数，当前为 `1`；只增不改语义，新增字段/接口不算破坏性变更。
-- CLI 声明 `BACKEND_PROTOCOL = 1`：
+- `protocol` 是整数，按服务递增：当前 `link = 2`（移除 `/api/esp/*` 的破坏性变更），
+  `bus = esp = motor = 1`；只增不改语义，新增字段/接口不算破坏性变更。
+- CLI 声明 `BACKEND_PROTOCOL = 2`：
   - 响应缺 `protocol`（老后端）→ 按兼容处理；
   - `protocol > BACKEND_PROTOCOL` → stderr 提示"建议升级 OMNI CLI"，不阻断；
   - 兼容窗口：CLI 至少支持最近 N 个后端协议版本，超出窗口后新命令直接报错并给出升级指引。
-- 破坏性改动（删除/改变既有字段或路由语义）必须递增 `protocol`。
+- 破坏性改动（删除/改变既有字段或路由语义）必须递增**对应服务**的 `protocol`，并同步
+  客户端支持的协议上限与最低版本基线。
 
 ## 3. 生命周期接口
 
 - `GET /api/health`：健康探测（客户端用它区分"没进程"与"进程僵死"）。
 - `POST /api/system/shutdown`：优雅关停；后端先回响应，再触发 uvicorn 退出，
   并带看门狗（宽限期 10s）兜底强退——探针/串口清理卡死时进程也必须消失。
-  两个服务由 `common/omni_service.install_shutdown` 统一注册，行为一致。
+  各服务由 `common/omni_service.install_shutdown` 统一注册，行为一致。
 - CLI `omni backend stop` 在拿不到优雅关停时按端口定位进程树强杀。
 
 ## 4. 流式数据
@@ -164,23 +168,26 @@ Python 打包/解包格式：`struct.Struct("<4sBBHIQHHI")`，`size=28`。`paylo
 
 ## 6. 版本与发布
 
-- 每个服务独立打 tag：`link-v0.3.2`、`bus-v0.1.1`；同一仓库一套 CI。
+- 每个服务独立打 tag：`link-v1.0.0`、`bus-v0.x`、`esp-v0.x`、`motor-v0.x`；同一仓库一套 CI。
 - GUI 安装包按 submodule commit 固定后端版本，与 CLI 版本解耦。
 
-## 7. 两个服务的边界
+## 7. 服务的边界
 
-| 能力 | link | bus |
-| --- | --- | --- |
-| 探针枚举 / 烧录 / 擦除 / 校验 | ✅ | ❌ |
-| 目标芯片 / CMSIS-Pack / 自定义 FLM | ✅ | ❌ |
-| Commander（内存读写/断点/执行） | ✅ | ❌ |
-| RTT / 变量监视 / ELF 解析 | ✅ | ❌ |
-| 串口 / 网络（TCP/UDP/TFTP） / Modbus | ❌ | ✅ |
-| USB 抓包分析 | ❌ | ✅ |
-| USB 描述符解析 / 校验 / 生成 / 模板 | ❌ | ✅ |
-| `/api/system/info`、`/api/system/shutdown`、`/api/health` | ✅ | ✅ |
+| 能力 | link | bus | esp | motor |
+| --- | --- | --- | --- | --- |
+| ARM 探针枚举 / 烧录 / 擦除 / 校验 | ✅ | ❌ | ❌ | ❌ |
+| 目标芯片 / CMSIS-Pack / 自定义 FLM | ✅ | ❌ | ❌ | ❌ |
+| Commander / RTT / Monitor / ELF / RTOS / Zone | ✅ | ❌ | ❌ | ❌ |
+| 通用串口 / 网络（TCP/UDP/TFTP） / Modbus | ❌ | ✅ | ❌ | ❌ |
+| USB 抓包分析 / 描述符 / HID / CDC / WinUSB / DFU | ❌ | ✅ | ❌ | ❌ |
+| ESP USB Serial/JTAG 通道与 esptool 烧录/校验/擦除/回读/复位 | ❌ | ❌ | ✅ | ❌ |
+| 电机帧协议 / 参数 / 控制 / 遥测 / 标定 / 诊断 / 日志 | ❌ | ❌ | ❌ | ✅ |
+| `/api/health`、`/api/system/shutdown` | ✅ | ✅ | ✅ | ✅ |
+| `/api/system/info` | ✅ | ✅ | ✅ | ❌ |
 
-两个服务**互不 import**，只共享 `common/`（登记表、health 载荷、优雅关停）。
+四个服务**互不 import**，只共享 `common/`（登记表、health 载荷、优雅关停、COM 租约）。
+`link` 自 **1.0.0 / protocol 2** 起不再提供 `/api/esp/*`、不再枚举 ESP 探针通道；
+ESP 操作由 `esp` 服务的同名 `/api/esp/*` 路由提供。
 
 ## 8. USB 扩展路由（protocol 1 内新增）
 
