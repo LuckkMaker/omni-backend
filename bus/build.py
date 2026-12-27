@@ -64,6 +64,7 @@ HIDDEN_IMPORTS = [
     "uvicorn.lifespan.off",
     # 共享包
     "common.omni_service",
+    "common.com_lease",
     # App modules
     "api.system",
     "api.serial",

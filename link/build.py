@@ -101,6 +101,7 @@ HIDDEN_IMPORTS = [
     "pyocd.debug.svd.loader",
     # App modules
     "api.probes",
+    "api.esp",
     "api.flash",
     "api.targets",
     "api.files",
@@ -110,6 +111,7 @@ HIDDEN_IMPORTS = [
     "api.monitor",
     "api.tools",
     "core.pyocd_backend",
+    "core.esp_backend",
     "core.events",
     "core.probe_monitor",
     "core.interface",
@@ -119,6 +121,7 @@ HIDDEN_IMPORTS = [
     "core.database",
     "core.map_parser",
     "core.command_examples",
+    "common.com_lease",
     # OMNI Tool（多功能调试工具）后端模块
     "omni_tools",
     "omni_tools.router",
