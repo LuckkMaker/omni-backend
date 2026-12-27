@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import glob
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -13,6 +14,15 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
+
+try:
+    from common import com_lease
+except ImportError:  # direct link/tests imports put only link/ on sys.path
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from common import com_lease
 
 
 ESP_VID = 0x303A
@@ -193,6 +203,15 @@ class EspSerialJtagBackend:
                 self._busy.discard(uid)
             raise EspError(
                 "未找到 esptool：设置 OMNI_ESPTOOL，或安装 ESP-IDF Python 环境", 503)
+        port = args[args.index("--port") + 1] if "--port" in args else ""
+        lease_owner = f"link:esp:{uid}:{os.getpid()}" if port else ""
+        if lease_owner:
+            try:
+                com_lease.acquire(port, lease_owner, "link", "flash")
+            except com_lease.ComLeaseError as exc:
+                with self._busy_guard:
+                    self._busy.discard(uid)
+                raise EspError(f"串口 {exc}（请关闭串口监视器/其它烧录工具后重试）", 409) from None
         command = [*esptool, *args]
         started = time.monotonic()
         try:
@@ -207,6 +226,8 @@ class EspSerialJtagBackend:
         finally:
             with self._busy_guard:
                 self._busy.discard(uid)
+            if lease_owner:
+                com_lease.release(port, lease_owner)
         duration_ms = int((time.monotonic() - started) * 1000)
         output = result.stdout or ""
         if result.returncode != 0:
@@ -330,6 +351,35 @@ class EspSerialJtagBackend:
         ]
         op = self._run(uid, args, timeout=60)
         return {"success": True, "duration_ms": op.duration_ms, "port": channel["port"]}
+
+    def identify(self, uid: str) -> dict:
+        channel = self.get_channel(uid)
+        args = [
+            "--chip", channel.get("chip") or ESP_CHIP, "--port", channel["port"],
+            "--before", "default-reset", "--after", "hard-reset", "flash-id",
+        ]
+        op = self._run(uid, args, timeout=60)
+        output = op.output
+
+        def field(label: str) -> str:
+            match = re.search(rf"(?m)^{re.escape(label)}:\s*(.+?)\s*$", output)
+            return match.group(1) if match else ""
+
+        return {
+            "success": True,
+            "port": channel["port"],
+            "chip": channel.get("chip") or ESP_CHIP,
+            "chip_type": field("Chip type"),
+            "features": field("Features"),
+            "crystal": field("Crystal frequency"),
+            "usb_mode": field("USB mode"),
+            "mac": field("MAC"),
+            "flash_manufacturer": field("Manufacturer"),
+            "flash_device": field("Device"),
+            "flash_size": field("Detected flash size"),
+            "duration_ms": op.duration_ms,
+            "raw": output,
+        }
 
 
 esp_backend = EspSerialJtagBackend()

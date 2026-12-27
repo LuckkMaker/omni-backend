@@ -13,10 +13,15 @@ from pathlib import Path
 LINK_DIR = Path(__file__).resolve().parents[1]
 if str(LINK_DIR) not in sys.path:
     sys.path.insert(0, str(LINK_DIR))
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from core.esp_backend import (  # noqa: E402
     ESP_CAPABILITIES, ESP_KIND, EspError, EspSerialJtagBackend, scan_channels,
 )
+from common import com_lease  # noqa: E402
+from unittest import mock  # noqa: E402
 
 
 class _Port:
@@ -146,6 +151,23 @@ class EspBackendOperationTest(unittest.TestCase):
         self.assertIn("hard-reset", runner.calls[0])
         self.assertIn("chip-id", runner.calls[0])
 
+    def test_identify_parses_flash_id(self):
+        output = (
+            "Chip type:          ESP32-S3 (QFN56) (revision v0.2)\n"
+            "Features:           Wi-Fi, BT 5 (LE), Embedded PSRAM 8MB\n"
+            "Crystal frequency:  40MHz\n"
+            "USB mode:           USB-Serial/JTAG\n"
+            "MAC:                d8:3b:da:a0:5b:68\n"
+            "Detected flash size: 16MB\n"
+        )
+        backend, runner = self._backend(_Runner(output=output))
+        result = backend.identify("esp-usb-jtag:com23")
+        self.assertTrue(result["success"])
+        self.assertIn("ESP32-S3", result["chip_type"])
+        self.assertEqual(result["mac"], "d8:3b:da:a0:5b:68")
+        self.assertEqual(result["flash_size"], "16MB")
+        self.assertIn("flash-id", runner.calls[0])
+
     def test_busy_port_maps_to_409(self):
         runner = _Runner(returncode=2, output="could not open port COM23: PermissionError(13, 'Access is denied.')")
         backend, _ = self._backend(runner)
@@ -170,6 +192,18 @@ class EspBackendOperationTest(unittest.TestCase):
             backend.program("esp-usb-jtag:com23", self.firmware)
         self.assertEqual(ctx.exception.status_code, 500)
         self.assertIn("invalid header", str(ctx.exception))
+
+    def test_shared_com_lease_blocks_esptool(self):
+        with tempfile.TemporaryDirectory(prefix="omni-esp-lease-") as lease_dir:
+            with mock.patch.dict(os.environ, {"OMNI_COM_LEASE_DIR": lease_dir}):
+                com_lease.acquire("COM23", "bus:cli:test", "bus", "serial")
+                backend, runner = self._backend()
+                with self.assertRaises(EspError) as ctx:
+                    backend.program("esp-usb-jtag:com23", self.firmware)
+                self.assertEqual(ctx.exception.status_code, 409)
+                self.assertIn("占用", str(ctx.exception))
+                self.assertEqual(runner.calls, [])
+                com_lease.release("COM23")
 
 
 if __name__ == "__main__":

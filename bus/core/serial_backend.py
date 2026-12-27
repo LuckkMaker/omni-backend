@@ -12,7 +12,9 @@
 """
 
 import base64
+import os
 import re
+import sys
 import threading
 import logging
 import time
@@ -23,6 +25,14 @@ from serial.tools import list_ports
 from serial.serialutil import SerialException
 
 from core.serial_capture import CAPTURE_MAX_READ, SerialCapture
+
+try:
+    from common import com_lease
+except ImportError:  # direct bus/tests imports put only bus/ on sys.path
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from common import com_lease
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +80,8 @@ class SerialBackend:
         self._auto_send_interval: float = 1.0
         self._auto_send_sent: int = 0
         self._auto_send_errors: int = 0
+        self._lease_owner: str | None = None
+        self._lease_port: str | None = None
 
     # ── 公共方法 ──────────────────────────────────────────
 
@@ -149,6 +161,15 @@ class SerialBackend:
             xonxoff = flow_control == "xonxoff"
             rtscts = flow_control == "rtscts"
 
+            lease_owner = f"bus:{self.connection_id}:{os.getpid()}"
+            try:
+                com_lease.acquire(port, lease_owner, "bus", "serial")
+            except com_lease.ComLeaseError as exc:
+                self._event_manager.log("error", f"Serial 打开失败 [{port}]: {exc}")
+                return {"success": False, "error": str(exc)}
+            self._lease_owner = lease_owner
+            self._lease_port = str(port)
+
             # 打开串口
             try:
                 self._serial = serial.Serial(
@@ -171,12 +192,14 @@ class SerialBackend:
             except SerialException as e:
                 error_msg = str(e)
                 self._serial = None
+                self._release_lease()
                 self._event_manager.log(
                     "error", f"Serial 打开失败 [{port}]: {error_msg}")
                 return {"success": False, "error": error_msg}
             except Exception as e:
                 error_msg = str(e)
                 self._serial = None
+                self._release_lease()
                 self._event_manager.log(
                     "error", f"Serial 打开失败 [{port}]: {error_msg}")
                 return {"success": False, "error": error_msg}
@@ -612,7 +635,14 @@ class SerialBackend:
         with self._record_lock:
             self._close_record_unlocked()
 
+        self._release_lease()
         return {"success": True}
+
+    def _release_lease(self) -> None:
+        if self._lease_port and self._lease_owner:
+            com_lease.release(self._lease_port, self._lease_owner)
+        self._lease_port = None
+        self._lease_owner = None
 
     def _read_loop(self):
         """后台线程：持续读取串口数据

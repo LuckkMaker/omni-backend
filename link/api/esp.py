@@ -64,6 +64,11 @@ async def list_esp_channels():
     return {"channels": esp_backend.list_channels()}
 
 
+@router.get("/esp/{uid}/info")
+async def info_esp(uid: str):
+    return _call(esp_backend.identify, uid)
+
+
 @router.post("/esp/{uid}/flash/program")
 async def program_esp(uid: str, req: EspProgramRequest):
     options = req.model_dump()
