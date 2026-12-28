@@ -30,7 +30,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -44,6 +46,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from common import omni_service  # noqa: E402
+from common import backend_manifest  # noqa: E402
 
 
 def _state_env(service: str) -> str:
@@ -94,6 +97,22 @@ class OmniServiceUnitTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             omni_service.registry_path("nope")
 
+    def test_build_manifest_records_identity_and_artifact(self):
+        for service in SERVICES:
+            with self.subTest(service=service):
+                info = backend_manifest.read_service_identity(service, REPO_ROOT)
+                self.assertEqual(info[0], service)
+                self.assertRegex(info[1], r"^\d+\.\d+\.\d+$")
+                self.assertIsInstance(info[2], int)
+        exe = self.tmp / "omni-link-backend.exe"
+        exe.write_bytes(b"fake-exe")
+        manifest = backend_manifest.write_build_manifest("link", exe, REPO_ROOT)
+        text = manifest.read_text(encoding="utf-8")
+        self.assertIn("[backend]", text)
+        self.assertIn("service=link", text)
+        self.assertIn(f"version={backend_manifest.read_service_identity('link', REPO_ROOT)[1]}", text)
+        self.assertTrue((exe.parent / "backend-version.txt").is_file())
+
     def test_health_payload_has_contract_fields(self):
         payload = omni_service.health_payload("link", "9.9.9", 7, ws_connections=3)
         self.assertEqual(payload["status"], "ok")
@@ -130,13 +149,56 @@ class OmniServiceUnitTest(unittest.TestCase):
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(
             set(data),
-            {"service", "pid", "host", "port", "version", "protocol", "started_at"},
+            {"service", "pid", "host", "port", "version", "protocol", "executable", "started_at"},
         )
         self.assertEqual(data["service"], "link")
         self.assertEqual(data["port"], 43210)
         self.assertEqual(data["pid"], os.getpid())
+        self.assertTrue(data["executable"])
         omni_service.unpublish_runtime("link")
         self.assertFalse(path.exists())
+
+    def test_publish_keeps_live_newer_runtime_record(self):
+        """旧进程不能覆盖正在运行的新版本登记表；不健康/过期记录仍可接管。"""
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({
+                    "status": "ok", "service": "link", "pid": 4242,
+                    "version": "2.0.0", "protocol": 1,
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            os.environ[_state_env("link")] = str(self.tmp)
+            path = Path(omni_service.registry_path("link"))
+            path.write_text(json.dumps({
+                "service": "link", "pid": 4242, "host": "127.0.0.1",
+                "port": server.server_address[1], "version": "2.0.0", "protocol": 1,
+            }), encoding="utf-8")
+            omni_service.publish_runtime("link", "1.0.0", 1, "127.0.0.1", 43210)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["version"], "2.0.0")
+            self.assertEqual(data["pid"], 4242)
+
+            server.shutdown()
+            server.server_close()
+            omni_service.publish_runtime("link", "1.0.0", 1, "127.0.0.1", 43210)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["version"], "1.0.0")
+            self.assertEqual(data["pid"], os.getpid())
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_unpublish_keeps_other_process_record(self):
         """登记表指向别的 pid（后启动的后端）时不能删，否则会误删新后端。"""

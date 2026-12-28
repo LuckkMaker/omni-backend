@@ -97,7 +97,7 @@ GUI 仓库的 `build.ps1` 调用这里的脚本，并把产物复制到安装包
 ## 版本
 
 - 每个服务独立发版：tag `link-vX.Y.Z` / `bus-vX.Y.Z` / `motor-vX.Y.Z` / `esp-vX.Y.Z`。
-- 当前 `link 1.0.0 / protocol 2`（已移除旧 `/api/esp/*`、ESP 探针合并与 pyserial 依赖）；
+- 当前 `link 1.0.1 / protocol 2`（已移除旧 `/api/esp/*`、ESP 探针合并与 pyserial 依赖）；
   `bus`/`esp`/`motor` 仍为 protocol 1。
 - 协议版本 `protocol` 见 [docs/protocol.md](docs/protocol.md)，只增不改语义。
 - 迁入本仓库的过程与取舍见 [docs/migration.md](docs/migration.md)。

@@ -10,8 +10,10 @@
 
 ## 1. 服务发现
 
-后端启动后把自己的 `{service, pid, host, port, version, protocol}` 写入用户级
-注册表文件，客户端读取它来发现并复用**同一个**后端进程（不要另起一个去抢设备）。
+后端启动后把自己的 `{service, pid, host, port, version, protocol, executable, started_at}`
+写入用户级注册表文件，客户端读取它来发现并复用**同一个**后端进程（不要另起一个去抢设备）。
+若同一服务已登记、仍在健康响应且版本**高于**本进程，旧进程不得覆盖该登记表；登记表失效
+（进程已退出/端口不可达/service/pid 不匹配）时才允许接管。
 
 | 服务 | 注册表文件 | 环境变量覆盖 |
 | --- | --- | --- |
@@ -34,9 +36,22 @@
   "port": 57123,
   "version": "1.0.0",
   "protocol": 2,
+  "executable": "C:\\Program Files\\OMNI Link\\resources\\python\\omni-link-backend.exe",
   "started_at": "2026-11-17T07:19:48+00:00"
 }
 ```
+
+### 1.0 后端构建清单
+
+每个服务的 PyInstaller 构建会在 exe 同目录生成：
+
+- `backend-manifest.ini`：`[backend]` 段，字段 `schema/service/version/protocol/commit/artifact/sha256/built_at`；
+  安装器按其中的 `service`、`version`、`sha256` 做分服务版本检测与降级保护，CLI 用它选择已安装的
+  最高兼容版本；
+- `backend-version.txt`：仅保留 `version` 文本，供旧版安装器过渡识别。
+
+清单由后端构建脚本生成并随 exe 一起复制（GUI 的 `extraResources`），GUI 的 `-SkipBackend`
+必须沿用清单，不能按当前源码重写版本。
 
 客户端侧的端口优先级：`--backend-port` → 注册表 → 客户端自己的常驻后端记录
 （`.backend_runtime.json`）→ `backend.config.json` 的开发端口 → `OMNI_BACKEND_PORT`。

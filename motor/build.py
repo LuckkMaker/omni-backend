@@ -20,6 +20,9 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BACKEND_DIR.parent
 APP_NAME = "omni-motor-backend"
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from common.backend_manifest import write_build_manifest  # noqa: E402
 ENTRY_SCRIPT = BACKEND_DIR / "server.py"
 
 REQUIRED_MODULES = ["fastapi", "uvicorn", "serial", "websockets", "PyInstaller"]
@@ -129,6 +132,7 @@ def main() -> None:
     if not exe.exists():
         print(f"ERROR: executable not found: {exe}", file=sys.stderr)
         raise SystemExit(1)
+    write_build_manifest("motor", exe, PROJECT_ROOT)
     print(f"[backend] built {exe} ({exe.stat().st_size / (1024 * 1024):.1f} MB)")
 
 

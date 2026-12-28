@@ -44,7 +44,7 @@ from core.stream_hub import stream_hub
 from common import omni_service
 
 # 后端版本号（bus 服务独立发版：bus-vX.Y.Z）
-BACKEND_VERSION = "0.7.0"
+BACKEND_VERSION = "0.7.1"
 
 # CLI ↔ 后端协议版本（只增不改语义；见 docs/protocol.md）
 PROTOCOL_VERSION = 1

@@ -22,6 +22,9 @@ BACKEND_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BACKEND_DIR.parent
 ENTRY_SCRIPT = BACKEND_DIR / "server.py"
 APP_NAME = "omni-esp-backend"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from common.backend_manifest import write_build_manifest  # noqa: E402
 
 DIST_DIR = REPO_ROOT / "dist" / "esp"
 BUILD_DIR = DIST_DIR / "work"
@@ -129,6 +132,7 @@ def build(python_exe: str) -> None:
     if not exe.exists():
         log(f"ERROR: Expected output not found at {exe}")
         sys.exit(1)
+    write_build_manifest("esp", exe, REPO_ROOT)
     log(f"built {exe} ({exe.stat().st_size / (1024 * 1024):.1f} MB)")
 
 

@@ -17,6 +17,7 @@
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -77,6 +78,59 @@ def registry_path(service: str) -> str:
     return os.path.join(_service_state_dir(service), REGISTRY_FILENAME)
 
 
+def _version_tuple(text) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in str(text or "").split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _newer_runtime_exists(path: str, service: str, version: str) -> bool:
+    """Return True when the registry already points at a live, newer same-service backend.
+
+    Older app bundles can start after a newer one (old OMNI Bus vs new OMNI Link).
+    Letting the older process publish would silently redirect CLI/shared clients to
+    the older backend. Only skip when the existing backend actually answers health
+    with matching pid/service/version, so a stale registry file cannot block startup.
+    """
+    import urllib.request
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+    except Exception:
+        return False
+    if existing.get("service") != service:
+        return False
+    if _version_tuple(existing.get("version")) <= _version_tuple(version):
+        return False
+    # No version at all means "unknown", not "newer".
+    if not str(existing.get("version") or "").strip():
+        return False
+    host = existing.get("host") or "127.0.0.1"
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1"
+    port = existing.get("port")
+    try:
+        url = f"http://{host}:{int(port)}/api/health"
+        with urllib.request.urlopen(url, timeout=0.4) as resp:
+            info = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:
+        return False
+    return (
+        isinstance(info, dict)
+        and info.get("status") == "ok"
+        and info.get("service") == service
+        and info.get("pid") == existing.get("pid")
+        and str(info.get("version") or "") == str(existing.get("version") or "")
+    )
+
+
 def publish_runtime(
     service: str, version: str, protocol: int, host: str, port: int
 ) -> None:
@@ -84,8 +138,16 @@ def publish_runtime(
 
     原子写（临时文件 + ``os.replace``）：调用方可能在任意时刻读到该文件，
     不能让它看到半截 JSON。写失败只记日志，不影响服务启动。
+
+    同服务已有**更新的健康实例**时不覆盖它的登记（防止旧应用启动的旧后端把
+    CLI/共享客户端引到旧版本）；同版本或更新版本则照常接管登记表。
     """
     path = registry_path(service)
+    if _newer_runtime_exists(path, service, version):
+        logger.warning(
+            "保留正在运行的更新版本后端登记（service=%s，本进程=%s）", service, version
+        )
+        return
     data = {
         "service": service,
         "pid": os.getpid(),
@@ -93,6 +155,7 @@ def publish_runtime(
         "port": int(port),
         "version": version,
         "protocol": int(protocol),
+        "executable": sys.executable,
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
     try:

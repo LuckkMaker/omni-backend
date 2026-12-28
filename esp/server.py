@@ -25,7 +25,7 @@ from api import esp, system
 from common import omni_service
 
 SERVICE_NAME = "esp"
-BACKEND_VERSION = "0.1.0"
+BACKEND_VERSION = "0.1.1"
 PROTOCOL_VERSION = 1
 
 app = FastAPI(title="OMNI ESP Backend", version=BACKEND_VERSION)

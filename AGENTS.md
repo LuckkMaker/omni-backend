@@ -14,9 +14,9 @@
 
 | 服务 | 目录 | 职责 | 当前版本 / protocol | 状态目录（环境变量 → 默认目录） |
 |---|---|---|---|---|
-| `link` | `link/` | ARM 探针枚举 / 烧录 / RTT / Monitor / Commander / pyOCD 调试 | `1.0.0` / `2` | `OMNI_STATE_DIR` → `omni-link` |
-| `bus` | `bus/` | 串口 / 网络（TCP/UDP/TFTP）/ Modbus / USB 抓包与分析 | `0.7.0` / `1` | `OMNI_BUS_STATE_DIR` → `omni-bus` |
-| `esp` | `esp/` | ESP32-S3 USB Serial/JTAG 通道、esptool 烧录/校验/擦除/回读/复位 | `0.1.0` / `1` | `OMNI_ESP_STATE_DIR` → `omni-esp` |
+| `link` | `link/` | ARM 探针枚举 / 烧录 / RTT / Monitor / Commander / pyOCD 调试 | `1.0.1` / `2` | `OMNI_STATE_DIR` → `omni-link` |
+| `bus` | `bus/` | 串口 / 网络（TCP/UDP/TFTP）/ Modbus / USB 抓包与分析 | `0.7.1` / `1` | `OMNI_BUS_STATE_DIR` → `omni-bus` |
+| `esp` | `esp/` | ESP32-S3 USB Serial/JTAG 通道、esptool 烧录/校验/擦除/回读/复位 | `0.1.1` / `1` | `OMNI_ESP_STATE_DIR` → `omni-esp` |
 | `motor` | `motor/` | 电机协议 / 控制 / 遥测 / 参数 / 标定 / 诊断 / 日志 | 见 `motor/` 源码 | `OMNI_MOTOR_STATE_DIR` → `omni-motor` |
 
 规则：

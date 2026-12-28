@@ -27,6 +27,9 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent          # <repo>/bus
 REPO_ROOT = BACKEND_DIR.parent                          # <repo>
 COMMON_DIR = REPO_ROOT / "common"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from common.backend_manifest import write_build_manifest  # noqa: E402
 
 ENTRY_SCRIPT = BACKEND_DIR / "server.py"
 APP_NAME = "omni-bus-backend"
@@ -312,6 +315,7 @@ def build(python_exe: str):
         if internal_dir.exists():
             total_size = sum(f.stat().st_size for f in internal_dir.rglob("*") if f.is_file())
             log(f"Total package size: {total_size / (1024 * 1024):.1f} MB")
+        write_build_manifest("bus", exe_path, REPO_ROOT)
     else:
         log(f"ERROR: Expected output not found at {exe_path}")
         sys.exit(1)
