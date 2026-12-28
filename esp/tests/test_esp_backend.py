@@ -72,6 +72,22 @@ class EspChannelTest(unittest.TestCase):
             backend.resolve_channel(port="COM99")
         self.assertEqual(ctx.exception.status_code, 404)
 
+    def test_resolve_esptool_supports_eim_tools_python_layout(self):
+        with tempfile.TemporaryDirectory(prefix="omni-esp-eim-") as tmp:
+            scripts = "Scripts" if os.name == "nt" else "bin"
+            exe = "esptool.exe" if os.name == "nt" else "esptool"
+            esptool = Path(tmp) / "tools" / "python" / "v6.1.1" / "venv" / scripts / exe
+            esptool.parent.mkdir(parents=True)
+            esptool.write_bytes(b"")
+            with mock.patch.dict(os.environ, {
+                "IDF_TOOLS_PATH": tmp,
+                "OMNI_ESPTOOL": "",
+                # 本地 dist/ 可能残留带 sidecars 的构建产物，测试必须隔离它。
+                "OMNI_BUNDLED_TOOLS_DIR": os.path.join(tmp, "no-bundled-tools"),
+            }):
+                with mock.patch("core.esp_backend.shutil.which", return_value=None):
+                    self.assertEqual(EspSerialJtagBackend._resolve_esptool(), [str(esptool)])
+
 
 class EspBackendOperationTest(unittest.TestCase):
     def setUp(self):

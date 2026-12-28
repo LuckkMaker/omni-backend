@@ -23,9 +23,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api import esp, system
 from common import omni_service
+from core.jtag_backend import jtag_backend
 
 SERVICE_NAME = "esp"
-BACKEND_VERSION = "0.1.1"
+BACKEND_VERSION = "0.3.0"
 PROTOCOL_VERSION = 1
 
 app = FastAPI(title="OMNI ESP Backend", version=BACKEND_VERSION)
@@ -39,11 +40,48 @@ app.add_middleware(
 app.include_router(esp.router, prefix="/api", tags=["esp"])
 app.include_router(system.router, prefix="/api", tags=["system"])
 omni_service.install_shutdown(app, SERVICE_NAME)
+atexit.register(jtag_backend.shutdown)
 
 
 @app.get("/api/health")
 async def health():
-    return omni_service.health_payload(SERVICE_NAME, BACKEND_VERSION, PROTOCOL_VERSION)
+    payload = omni_service.health_payload(SERVICE_NAME, BACKEND_VERSION, PROTOCOL_VERSION)
+    payload["tools"] = _tools_payload()
+    return payload
+
+
+def _tools_payload() -> dict:
+    """Best-effort paths/sources of the official tools used by this service."""
+    from common import bundled_tools
+    from core import gdb_runner, openocd_runner
+    from core.esp_backend import EspSerialJtagBackend
+
+    root = bundled_tools.bundled_tools_root()
+    root_norm = os.path.normcase(str(root)) if root else ""
+
+    def is_bundled(path: str | None) -> bool:
+        return bool(path and root_norm and os.path.normcase(os.path.abspath(path)).startswith(root_norm))
+
+    tools: dict = {}
+    try:
+        command = EspSerialJtagBackend._resolve_esptool()
+        path = command[0] if command else None
+        tools["esptool"] = {"path": path, "bundled": is_bundled(path)}
+    except Exception as exc:  # noqa: BLE001
+        tools["esptool"] = {"path": None, "bundled": False, "error": str(exc)}
+    try:
+        cfg = openocd_runner.resolve_openocd()
+        tools["openocd"] = {"path": cfg["exe"], "scripts": cfg["scripts"],
+                            "bundled": is_bundled(cfg["exe"])}
+    except Exception as exc:  # noqa: BLE001
+        tools["openocd"] = {"path": None, "bundled": False, "error": str(exc)}
+    try:
+        command = gdb_runner.resolve_gdb()
+        path = command[0] if command else None
+        tools["gdb"] = {"path": path, "bundled": is_bundled(path)}
+    except Exception as exc:  # noqa: BLE001
+        tools["gdb"] = {"path": None, "bundled": False, "error": str(exc)}
+    return tools
 
 
 def load_config_port():

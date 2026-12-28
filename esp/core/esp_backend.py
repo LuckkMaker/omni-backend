@@ -16,13 +16,15 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable
 
 try:
-    from common import com_lease
+    from common import com_lease, target_lease, bundled_tools
 except ImportError:  # direct esp/tests imports put only esp/ on sys.path
     import sys
     from pathlib import Path
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from common import com_lease
+    from common import com_lease, target_lease, bundled_tools
+
+from . import openocd_runner as _openocd
 
 
 ESP_VID = 0x303A
@@ -135,19 +137,57 @@ class EspSerialJtagBackend:
                 if found:
                     return [found]
             return command
+        bundled = bundled_tools.bundled_tool("esptool", "esptool.exe")
+        if bundled:
+            return [bundled]
         found = shutil.which("esptool")
         if found:
             return [found]
         idf_tools = os.environ.get("IDF_TOOLS_PATH", "")
         if idf_tools:
-            candidates = sorted(glob.glob(os.path.join(
-                idf_tools, "python_env", "*", "Scripts", "esptool.exe")), reverse=True)
-            if candidates:
-                return [candidates[0]]
+            patterns = (
+                os.path.join(idf_tools, "python_env", "*", "Scripts", "esptool.exe"),
+                os.path.join(idf_tools, "python_env", "*", "bin", "esptool"),
+                # ESP-IDF 6.x EIM layout: tools/python/<idf-version>/venv/...
+                os.path.join(idf_tools, "tools", "python", "*", "venv", "Scripts", "esptool.exe"),
+                os.path.join(idf_tools, "tools", "python", "*", "venv", "bin", "esptool"),
+            )
+            for pattern in patterns:
+                candidates = sorted(glob.glob(pattern), reverse=True)
+                if candidates:
+                    return [candidates[0]]
         return []
 
     def list_channels(self) -> list[dict]:
-        return self._channel_provider()
+        channels = self._channel_provider()
+        availability = _openocd.availability()
+        jtag_caps = list(_openocd.JTAG_CAPABILITIES) if availability["available"] else []
+        result = []
+        for channel in channels:
+            item = dict(channel)
+            base_caps = list(channel.get("capabilities") or ESP_CAPABILITIES)
+            union = list(base_caps)
+            for cap in jtag_caps:
+                if cap not in union:
+                    union.append(cap)
+            item["capabilities"] = union
+            item["transports"] = [
+                {
+                    "kind": "cdc",
+                    "port": channel.get("port"),
+                    "default": True,
+                    "capabilities": base_caps,
+                },
+                {
+                    "kind": "usb-jtag",
+                    "available": bool(availability["available"]),
+                    "board": "esp32s3-builtin",
+                    "capabilities": jtag_caps,
+                    "reason": availability.get("reason") or "",
+                },
+            ]
+            result.append(item)
+        return result
 
     def get_channel(self, uid: str) -> dict:
         for channel in self.list_channels():
@@ -205,12 +245,36 @@ class EspSerialJtagBackend:
                 "未找到 esptool：设置 OMNI_ESPTOOL，或安装 ESP-IDF Python 环境", 503)
         port = args[args.index("--port") + 1] if "--port" in args else ""
         lease_owner = f"esp:esp:{uid}:{os.getpid()}" if port else ""
+        target_owner = f"esp:esptool:{uid}:{os.getpid()}"
+        try:
+            target_lease.acquire(uid, target_owner, "esp", "flash")
+        except target_lease.TargetLeaseError as exc:
+            owner = exc.owner or {}
+            # Flashing supersedes an idle JTAG debug session, analogous to the
+            # ARM flash path stopping RTT. Only our own debug lease is replaced.
+            if owner.get("service") == "esp" and str(
+                    owner.get("operation", "")).startswith("jtag-debug"):
+                try:
+                    from . import jtag_backend as _jtag_backend
+                    _jtag_backend.jtag_backend.debug_stop(uid)
+                    target_lease.acquire(uid, target_owner, "esp", "flash")
+                except Exception as stop_exc:  # noqa: BLE001
+                    with self._busy_guard:
+                        self._busy.discard(uid)
+                    raise EspError(
+                        f"无法停止占用目标的调试会话: {stop_exc}", 409) from None
+            else:
+                with self._busy_guard:
+                    self._busy.discard(uid)
+                raise EspError(
+                    f"{exc}（请先停止该目标的 JTAG 调试会话或等待其它烧录完成）", 409) from None
         if lease_owner:
             try:
                 com_lease.acquire(port, lease_owner, "esp", "flash")
             except com_lease.ComLeaseError as exc:
                 with self._busy_guard:
                     self._busy.discard(uid)
+                target_lease.release(uid, target_owner)
                 raise EspError(f"串口 {exc}（请关闭串口监视器/其它烧录工具后重试）", 409) from None
         command = [*esptool, *args]
         started = time.monotonic()
@@ -228,6 +292,7 @@ class EspSerialJtagBackend:
                 self._busy.discard(uid)
             if lease_owner:
                 com_lease.release(port, lease_owner)
+            target_lease.release(uid, target_owner)
         duration_ms = int((time.monotonic() - started) * 1000)
         output = result.stdout or ""
         if result.returncode != 0:
