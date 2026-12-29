@@ -51,6 +51,7 @@ def main() -> None:
     )
     atexit.register(omni_service.unpublish_runtime, SERVICE_NAME)
     app = create_app()
+    omni_service.install_owner_watchdog(SERVICE_NAME)
     config = uvicorn.Config(
         app,
         host=args.host,

@@ -253,3 +253,47 @@ def install_shutdown(app, service: str, grace_s: float = 10.0) -> None:
 
     # 供测试/诊断确认关停宽限期
     app.state.shutdown_grace_s = grace_s
+    install_owner_watchdog(service)
+
+
+def install_owner_watchdog(service: str) -> None:
+    """Exit when the owning Electron/CLI process (OMNI_OWNER_PID) disappears."""
+    raw = os.environ.get("OMNI_OWNER_PID", "").strip()
+    if not raw.isdigit():
+        return
+    owner_pid = int(raw)
+    if owner_pid <= 0 or owner_pid == os.getpid():
+        return
+
+    def _owner_alive(pid: int) -> bool:
+        if os.name == "nt":
+            try:
+                import ctypes
+                kernel32 = ctypes.windll.kernel32
+                handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+                if not handle:
+                    return False
+                try:
+                    code = ctypes.c_ulong()
+                    if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                        return False
+                    return code.value == 259  # STILL_ACTIVE
+                finally:
+                    kernel32.CloseHandle(handle)
+            except Exception:
+                return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def _watch() -> None:
+        while True:
+            time.sleep(2.0)
+            if not _owner_alive(owner_pid):
+                logger.warning("owner process %s exited; stopping %s backend", owner_pid, service)
+                unpublish_runtime(service)
+                os._exit(0)
+
+    threading.Thread(target=_watch, name=f"{service}-owner-watchdog", daemon=True).start()
