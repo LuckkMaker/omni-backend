@@ -26,7 +26,7 @@ from common import omni_service
 from core.jtag_backend import jtag_backend
 
 SERVICE_NAME = "esp"
-BACKEND_VERSION = "0.3.0"
+BACKEND_VERSION = "0.4.0"
 PROTOCOL_VERSION = 1
 
 app = FastAPI(title="OMNI ESP Backend", version=BACKEND_VERSION)

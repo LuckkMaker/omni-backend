@@ -281,3 +281,22 @@ USB 相关错误码（响应 `code` 字段，`success=false`）：
 - `stack`：`{"free_bytes": int, "truncated": bool, "source": "fill-0xA5"}`；
   从 TCB 的 `pxStack` 向上扫描 0xA5 填充，`free_bytes` 为高水位剩余栈；未请求或不支持时为 `null`
 - `state_kind`：`running` / `ready` / `blocked` / `suspended` / `terminated` / `handler` / `unknown`
+
+## 10. ESP USB-JTAG 调试补充（esp 0.4.0，protocol 1）
+
+`esp` 0.4.0 在既有 `/api/esp/{uid}/debug/*` 路由上新增字段/行为支持，不改变路由路径，
+protocol 仍为 1：
+
+- `GET /api/esp/{uid}/debug/status`（以及 run/halt/reset 等返回的状态对象）在目标 halted 时
+  附带 `debugcause`（整数，如 `0x20` 表示 Xtensa `DEBUGCAUSE.DI`）和 `debug_reason`
+  （OpenOCD 的原因字符串，如 `debug-request`/`breakpoint`）；目标 running 时为 `null`。
+- `POST /api/esp/{uid}/debug/run` 在 resume 后最多等待约 0.5 s：若目标又 halted 且
+  `debugcause` 含 DI 位，则判定为陈旧调试状态并复位恢复（会话内 reset halt → 补齐/保留
+  启用断点 → resume；仍异常则新 OpenOCD 一次性 reset halt → 重开会话并重下断点 → resume）。
+  恢复响应带 `recovered: true`、`recovery_reason: "stale-debugcause-di"`、
+  `recovery_action: "session_reset"` 或 `"openocd_reset"`；恢复后可能命中原有硬件断点而
+  `state=halted`。只读/暂停类命令不触发自动复位。
+- `POST /api/esp/{uid}/debug/reset {"mode":"run"}` 也用 reset halt → 断点保留/补齐 → resume，
+  避免 OpenOCD reset 清掉断点；`mode:"halt"` 复位后同样补齐被清掉的启用断点。
+- `DELETE /api/esp/{uid}/debug/session` 语义不变（幂等，优雅关闭会话并释放目标租约）；
+  CLI `omni debug stop [--run]` 消费该接口，默认不改变目标当前状态。

@@ -130,6 +130,65 @@ class _FakeSession:
         return {"success": True}
 
 
+def _dbg_status(state="halted", pc=0x40374B53, debugcause=0x20,
+                debug_reason="debug-request"):
+    halted = state == "halted"
+    return {"success": True, "state": state, "halted": halted,
+            "pc": pc if halted else None,
+            "debugcause": debugcause if halted else None,
+            "debug_reason": debug_reason if halted else None,
+            "gdb_port": 3333, "tcl_port": 6666, "transport": "jtag"}
+
+
+class _ScriptedSession:
+    def __init__(self, events, status, *, resume_states=None, reset_results=None):
+        self.events = events
+        self.current = dict(status)
+        self.resume_states = list(resume_states or [])
+        self.reset_results = dict(reset_results or {})
+        self.breakpoints = {}
+        self.stopped = False
+
+    def start(self):
+        self.events.append("start")
+
+    def is_alive(self):
+        return not self.stopped
+
+    def stop(self):
+        self.stopped = True
+        self.events.append("stop")
+
+    def status(self):
+        return dict(self.current)
+
+    def resume(self):
+        self.events.append("resume")
+        if self.resume_states:
+            self.current = dict(self.resume_states.pop(0))
+        return dict(self.current)
+
+    def reset(self, mode):
+        self.events.append(("reset", mode))
+        results = self.reset_results.get(mode)
+        if isinstance(results, list):
+            self.current = dict(results.pop(0))
+        elif results is not None:
+            self.current = dict(results)
+        return dict(self.current)
+
+    def add_breakpoint(self, address, length=2, hardware=True):
+        self.events.append(("bp_add", address, length, hardware))
+        self.breakpoints[int(address)] = (int(length), bool(hardware))
+        return {"success": True, "address": address, "length": length, "hardware": hardware}
+
+    def list_breakpoints(self):
+        return {"success": True,
+                "breakpoints": [{"address": address, "length": length,
+                                 "hardware": hardware}
+                                for address, (length, hardware) in self.breakpoints.items()]}
+
+
 class JtagRunnerTest(unittest.TestCase):
     def test_program_esp_command_and_parse(self):
         config = {"command": ["openocd"], "scripts": "S", "board": "board/esp32s3-builtin.cfg"}
@@ -301,6 +360,151 @@ class JtagBackendTest(unittest.TestCase):
         self.assertTrue(stopped["stopped"])
         self.assertIsNone(target_lease.status(CHANNEL["uid"]))
         self.assertIn("stop", self.events)
+        again = self.backend.debug_stop(CHANNEL["uid"])
+        self.assertTrue(again["success"])
+        self.assertTrue(again["stopped"])
+
+    def _scripted_backend(self, events, sessions, *, settle=0.01, poll=0.001):
+        queue = list(sessions)
+
+        def factory(config, uid):
+            if not queue:
+                raise AssertionError("unexpected extra OpenOCD session")
+            return queue.pop(0)
+
+        return EspJtagBackend(
+            channel_provider=lambda uid: dict(CHANNEL),
+            runner=self.runner,
+            openocd_provider=lambda: self.config,
+            session_factory=factory,
+            settle_seconds=settle,
+            poll_seconds=poll,
+        )
+
+    def test_debug_run_recovers_stale_di_in_session(self):
+        events = []
+        session = _ScriptedSession(
+            events, _dbg_status("halted", pc=0x40374B53),
+            resume_states=[_dbg_status("halted", pc=0x40374B58),
+                           _dbg_status("running")],
+            reset_results={"halt": _dbg_status("halted")})
+        backend = self._scripted_backend(events, [session])
+        uid = CHANNEL["uid"]
+        backend.debug_bp_add(uid, 0x40374B3F)
+        result = backend.debug_run(uid)
+        self.assertEqual(result["state"], "running")
+        self.assertTrue(result["recovered"])
+        self.assertEqual(result["recovery_reason"], "stale-debugcause-di")
+        self.assertEqual(result["recovery_action"], "session_reset")
+        self.assertIn(("reset", "halt"), events)
+        self.assertNotIn("stop", events)
+        backend.debug_stop(uid)
+
+    def test_debug_run_falls_back_to_fresh_openocd_reset(self):
+        events = []
+        first = _ScriptedSession(
+            events, _dbg_status("halted", pc=0x40374B53),
+            resume_states=[_dbg_status("halted", pc=0x40374B53),
+                           _dbg_status("halted", pc=0x40374B53)],
+            reset_results={"halt": _dbg_status("halted")})
+        second = _ScriptedSession(
+            events, _dbg_status("halted", pc=0x40000400),
+            resume_states=[_dbg_status("running")])
+        backend = self._scripted_backend(events, [first, second])
+        uid = CHANNEL["uid"]
+        backend.debug_bp_add(uid, 0x40374B3F)
+        result = backend.debug_run(uid)
+        self.assertEqual(result["state"], "running")
+        self.assertTrue(result["recovered"])
+        self.assertEqual(result["recovery_action"], "openocd_reset")
+        self.assertIn("stop", events)
+        self.assertEqual(events.count(("bp_add", 0x40374B3F, 2, True)), 2)
+        self.assertTrue(any("reset halt" in " ".join(call) for call in self.runner.calls))
+        backend.debug_stop(uid)
+
+    def test_debug_run_does_not_reset_on_normal_breakpoint(self):
+        events = []
+        session = _ScriptedSession(
+            events, _dbg_status("halted", pc=0x40374B24),
+            resume_states=[_dbg_status("halted", pc=0x403759E2,
+                                       debugcause=0x02, debug_reason="breakpoint")])
+        backend = self._scripted_backend(events, [session])
+        result = backend.debug_run(CHANNEL["uid"])
+        self.assertEqual(result["state"], "halted")
+        self.assertFalse(result.get("recovered", False))
+        self.assertNotIn(("reset", "halt"), events)
+        self.assertNotIn("stop", events)
+        backend.debug_stop(CHANNEL["uid"])
+
+    def test_debug_run_does_not_reset_on_normal_resume(self):
+        events = []
+        session = _ScriptedSession(
+            events, _dbg_status("halted", pc=0x40374B24),
+            resume_states=[_dbg_status("running")])
+        backend = self._scripted_backend(events, [session])
+        result = backend.debug_run(CHANNEL["uid"])
+        self.assertEqual(result["state"], "running")
+        self.assertFalse(result.get("recovered", False))
+        self.assertNotIn(("reset", "halt"), events)
+        backend.debug_stop(CHANNEL["uid"])
+
+    def test_debug_reset_run_recovers_stale_di(self):
+        events = []
+        session = _ScriptedSession(
+            events, _dbg_status("halted", pc=0x40374B53),
+            resume_states=[_dbg_status("halted", pc=0x40374B58),
+                           _dbg_status("running")],
+            reset_results={"halt": _dbg_status("halted")})
+        backend = self._scripted_backend(events, [session])
+        result = backend.debug_reset(CHANNEL["uid"], "run")
+        self.assertEqual(result["state"], "running")
+        self.assertTrue(result["recovered"])
+        self.assertEqual(result["recovery_action"], "session_reset")
+        self.assertGreaterEqual(events.count(("reset", "halt")), 2)
+        backend.debug_stop(CHANNEL["uid"])
+
+    def test_debug_reset_halt_keeps_breakpoints(self):
+        events = []
+        session = _ScriptedSession(
+            events, _dbg_status("halted"),
+            reset_results={"halt": _dbg_status("halted")})
+        backend = self._scripted_backend(events, [session])
+        uid = CHANNEL["uid"]
+        backend.debug_bp_add(uid, 0x40374B3F)
+        backend.debug_reset(uid, "halt")
+        self.assertEqual(events.count(("bp_add", 0x40374B3F, 2, True)), 1)
+        self.assertIn(0x40374B3F, session.breakpoints)
+        backend.debug_stop(uid)
+
+    def test_debug_status_exposes_debugcause_and_reason(self):
+        events = []
+        session = _ScriptedSession(events, _dbg_status("halted", pc=0x40374B53))
+        backend = self._scripted_backend(events, [session])
+        status = backend.debug_status(CHANNEL["uid"])
+        self.assertEqual(status["debugcause"], 0x20)
+        self.assertEqual(status["debug_reason"], "debug-request")
+        backend.debug_stop(CHANNEL["uid"])
+
+    def test_openocd_status_reads_debugcause_and_reason(self):
+        session = ocd.OpenOcdSession(self.config, "uid")
+
+        def rpc(command, timeout=None):
+            if command.endswith("curstate"):
+                return "halted\n"
+            if "get_reg -force {pc}" in command:
+                return "pc 0x40374b24\n"
+            if "get_reg -force {debugcause}" in command:
+                return "debugcause 0x00000020\n"
+            if command.endswith("debug_reason"):
+                return "debug-request\n"
+            raise AssertionError(command)
+
+        session._rpc = rpc
+        status = session.status()
+        self.assertEqual(status["state"], "halted")
+        self.assertEqual(status["pc"], 0x40374B24)
+        self.assertEqual(status["debugcause"], 0x20)
+        self.assertEqual(status["debug_reason"], "debug-request")
 
     def test_unsupported_jtag_flash_ops_are_501(self):
         for fn in (

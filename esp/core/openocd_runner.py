@@ -451,17 +451,29 @@ class OpenOcdSession:
     def status(self) -> dict:
         state = self.state()
         pc = None
+        debugcause = None
+        debug_reason = None
         if state == "halted":
             try:
                 pc = self._register_value("pc")
             except OpenOcdError:
                 pc = None
+            try:
+                debugcause = self.debug_cause()
+            except OpenOcdError:
+                debugcause = None
+            try:
+                debug_reason = self.debug_reason()
+            except OpenOcdError:
+                debug_reason = None
         return {
             "success": True,
             "connected": True,
             "state": state,
             "halted": state == "halted",
             "pc": pc,
+            "debugcause": debugcause,
+            "debug_reason": debug_reason,
             "gdb_port": self.gdb_port,
             "tcl_port": self.tcl_port,
             "transport": "jtag",
@@ -561,6 +573,15 @@ class OpenOcdSession:
         if not match:
             raise OpenOcdError(f"读取寄存器 {name} 失败: {out[:200]}", 500)
         return int(match.group(0), 0)
+
+    def debug_cause(self) -> int | None:
+        out = self._rpc(f"{TARGET_NAME} get_reg -force {{debugcause}}").strip()
+        match = re.search(r"0x[0-9a-fA-F]+", out)
+        return int(match.group(0), 16) if match else None
+
+    def debug_reason(self) -> str | None:
+        out = self._rpc(f"{TARGET_NAME} debug_reason").strip()
+        return out or None
 
     def registers(self) -> dict:
         self._ensure_halted()

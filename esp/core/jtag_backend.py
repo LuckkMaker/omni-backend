@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
+import time
 from typing import Callable
 
 from common import target_lease
@@ -30,11 +31,14 @@ class EspJtagBackend:
     def __init__(self, *, channel_provider: Callable[[str], dict] | None = None,
                  runner: Callable = subprocess.run,
                  openocd_provider: Callable[[], dict] | None = None,
-                 session_factory: Callable = ocd.OpenOcdSession):
+                 session_factory: Callable = ocd.OpenOcdSession,
+                 settle_seconds: float = 0.5, poll_seconds: float = 0.02):
         self._channel_provider = channel_provider or _serial_backend.get_channel
         self._runner = runner
         self._openocd_provider = openocd_provider or ocd.resolve_openocd
         self._session_factory = session_factory
+        self._settle_seconds = float(settle_seconds)
+        self._poll_seconds = float(poll_seconds)
         self._sessions: dict[str, object] = {}
         self._lease_owners: dict[str, str] = {}
         self._breakpoints: dict[str, list[dict]] = {}
@@ -154,12 +158,7 @@ class EspJtagBackend:
             try:
                 session = self._session_factory(config, uid)
                 session.start()
-                for bp in self._breakpoints.get(uid, []):
-                    if not bp.get("enabled", True):
-                        continue
-                    session.add_breakpoint(
-                        int(bp["address"]), int(bp.get("length", 2)),
-                        bool(bp.get("hardware", True)))
+                self._reapply_breakpoints(uid, session)
             except Exception as exc:  # noqa: BLE001
                 try:
                     session.stop()
@@ -188,10 +187,125 @@ class EspJtagBackend:
         return self._call(uid, lambda s: s.halt())
 
     def debug_run(self, uid: str) -> dict:
-        return self._call(uid, lambda s: s.resume())
+        session = self._session(uid)
+        try:
+            before = session.status()
+            if before.get("state") == "running":
+                return before
+            session.resume()
+            after = self._settle_status(session)
+        except ocd.OpenOcdError as exc:
+            raise _map_error(exc) from None
+        if self._is_di_halt(after):
+            return self._recover_stale_debug(uid)
+        return after
 
     def debug_reset(self, uid: str, mode: str = "halt") -> dict:
-        return self._call(uid, lambda s: s.reset(mode))
+        session = self._session(uid)
+        if mode != "run":
+            try:
+                result = session.reset(mode)
+                if mode == "halt":
+                    self._ensure_breakpoints(uid, session)
+            except ocd.OpenOcdError as exc:
+                raise _map_error(exc) from None
+            return result
+        # Reset-halt, restore breakpoints, then resume; OpenOCD clears the
+        # debug controller's breakpoints on reset, and this also lets an
+        # early breakpoint be hit after a recovery reset.
+        try:
+            session.reset("halt")
+            self._ensure_breakpoints(uid, session)
+            session.resume()
+            status = self._settle_status(session)
+        except ocd.OpenOcdError as exc:
+            raise _map_error(exc) from None
+        if self._is_di_halt(status):
+            return self._recover_stale_debug(uid)
+        return status
+
+    # DEBUGCAUSE.DI: the core re-enters debug mode on resume (stale debug state).
+    _DEBUGCAUSE_DI = 0x20
+
+    @classmethod
+    def _is_di_halt(cls, status: dict) -> bool:
+        cause = status.get("debugcause")
+        return (status.get("state") == "halted" and isinstance(cause, int)
+                and bool(cause & cls._DEBUGCAUSE_DI))
+
+    def _settle_status(self, session, window: float | None = None) -> dict:
+        """Wait for a resume to settle so stale DI halts are observable."""
+        deadline = time.monotonic() + (
+            self._settle_seconds if window is None else window)
+        while True:
+            status = session.status()
+            if status.get("state") != "running":
+                return status
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return status
+            time.sleep(min(self._poll_seconds, remaining))
+
+    @staticmethod
+    def _recovered(status: dict, action: str) -> dict:
+        return {**status, "success": True, "recovered": True,
+                "recovery_reason": "stale-debugcause-di",
+                "recovery_action": action}
+
+    def _reapply_breakpoints(self, uid: str, session) -> None:
+        for bp in self._breakpoints.get(uid, []):
+            if not bp.get("enabled", True):
+                continue
+            session.add_breakpoint(
+                int(bp["address"]), int(bp.get("length", 2)),
+                bool(bp.get("hardware", True)))
+
+    def _ensure_breakpoints(self, uid: str, session) -> None:
+        """Re-add stored breakpoints that a reset cleared, skipping survivors."""
+        present = {
+            int(item["address"])
+            for item in session.list_breakpoints().get("breakpoints", [])
+        }
+        for bp in self._breakpoints.get(uid, []):
+            if not bp.get("enabled", True):
+                continue
+            address = int(bp["address"])
+            if address in present:
+                continue
+            session.add_breakpoint(
+                address, int(bp.get("length", 2)),
+                bool(bp.get("hardware", True)))
+            present.add(address)
+
+    def _recover_stale_debug(self, uid: str) -> dict:
+        """Recover a DI halt that cannot resume; only called from run/reset."""
+        session = self._sessions.get(uid)
+        if session is not None and session.is_alive():
+            try:
+                session.reset("halt")
+                self._ensure_breakpoints(uid, session)
+                session.resume()
+                status = self._settle_status(session)
+                if not self._is_di_halt(status):
+                    return self._recovered(status, "session_reset")
+            except ocd.OpenOcdError:
+                pass
+        # A hard-killed OpenOCD can leave the core in a state that even
+        # in-session reset cannot clear; use a fresh official OpenOCD reset.
+        self.debug_stop(uid)
+        try:
+            config = self._config()
+            ocd.reset_target(config, halt=True, timeout=60, runner=self._runner)
+            session = self._session(uid)
+            session.resume()
+            status = self._settle_status(session)
+        except ocd.OpenOcdError as exc:
+            raise _map_error(exc) from None
+        if self._is_di_halt(status):
+            raise EspError(
+                "检测到陈旧 ESP 调试状态（DEBUGCAUSE.DI），自动复位后目标仍未恢复运行；"
+                "请重新上电或执行 `omni flash reset --transport jtag` 后再试", 503)
+        return self._recovered(status, "openocd_reset")
 
     def debug_step(self, uid: str, mode: str = "into") -> dict:
         if mode != "into":
