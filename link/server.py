@@ -41,7 +41,7 @@ from core import toolchain
 from common import omni_service
 
 # 后端版本号（link 服务独立发版：link-vX.Y.Z）
-BACKEND_VERSION = "1.0.1"
+BACKEND_VERSION = "1.1.0"
 
 # CLI ↔ 后端协议版本（只增不改语义；见 docs/protocol.md）
 PROTOCOL_VERSION = 2
