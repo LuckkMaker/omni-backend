@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 
 from core.pyocd_backend import backend
 from core.events import event_manager
+
 from core.probe_registry import probe_registry
 from core.session_recorder import SessionRecorder
 from core.monitor_rtt_plus import (
@@ -46,6 +47,9 @@ from core.monitor_jscope import (
     parse_jscope_rtt_channel,
     parse_rtt_plus_reply,
 )
+
+def _log_monitor(level: str, message: str) -> None:
+    event_manager.log(level, message.removeprefix("Monitor: "), "monitor")
 
 # 采样落盘目录（用户主目录下，跨重启持久化；历史无上限，全览/CSV 从磁盘读）
 SESSION_DIR = os.path.join(os.path.expanduser("~"), ".omni-link", "monitor-sessions")
@@ -274,9 +278,9 @@ class MonitorBackend:
         # Monitor 本身是非侵入运行时监控，启动采样前必须保证内核在跑。
         try:
             session.target.resume()
-            event_manager.log("info", "Monitor: 启动前确认内核运行状态（resume 兜底）")
+            _log_monitor("info", "Monitor: 启动前确认内核运行状态（resume 兜底）")
         except Exception as e:
-            event_manager.log("warning", f"Monitor: 启动前 resume 内核失败（可能已在运行）: {e}")
+            _log_monitor("warning", f"Monitor: 启动前 resume 内核失败（可能已在运行）: {e}")
 
         # RTT 模式：同步确保 rtt_backend 会话就绪后再启动采样线程。
         # 不能让采样线程异步启动：Flash 等操作会先检查 rtt_backend.is_running 再决定
@@ -379,7 +383,7 @@ class MonitorBackend:
             rec.open_session(variables)
         except OSError as e:
             logger.warning(f"Monitor: 采样落盘初始化失败，本次会话不落盘: {e}")
-        event_manager.log("info",
+        _log_monitor("info",
                           f"Monitor: 启动采样 (rate={rate_hz}Hz, vars={len(variables)}, "
                           f"transport={transport}, probe_transport={self._get_transport_type(uid)})")
         event_manager.emit("monitor.started", {
@@ -418,7 +422,7 @@ class MonitorBackend:
         """停止采样"""
         with self._global_lock:
             self._stop_internal(uid)
-        event_manager.log("info", "Monitor: 采样已停止")
+        _log_monitor("info", "Monitor: 采样已停止")
         event_manager.emit("monitor.stopped", {"uid": uid, "reason": "user"})
         return {"success": True}
 
@@ -537,10 +541,10 @@ class MonitorBackend:
         try:
             session.target.resume()
             probe_registry.clear_halt(uid)
-            event_manager.log("info", f"Monitor: 目标内核已运行 (run)")
+            _log_monitor("info", f"Monitor: 目标内核已运行 (run)")
             return {"success": True, "state": "running"}
         except Exception as e:
-            event_manager.log("warning", f"Monitor: run 目标失败: {e}")
+            _log_monitor("warning", f"Monitor: run 目标失败: {e}")
             return {"success": False, "error": str(e)}
 
     def halt_target(self, uid: str) -> dict:
@@ -551,10 +555,10 @@ class MonitorBackend:
         try:
             session.target.halt()
             probe_registry.acquire_halt(uid, "monitor")
-            event_manager.log("info", f"Monitor: 目标内核已暂停 (halt)")
+            _log_monitor("info", f"Monitor: 目标内核已暂停 (halt)")
             return {"success": True, "state": "halted"}
         except Exception as e:
-            event_manager.log("warning", f"Monitor: halt 目标失败: {e}")
+            _log_monitor("warning", f"Monitor: halt 目标失败: {e}")
             return {"success": False, "error": str(e)}
 
     def reset_target(self, uid: str, run: bool = True) -> dict:
@@ -576,12 +580,12 @@ class MonitorBackend:
                 # 否则状态与返回值（halted）不一致。
                 session.target.reset_and_halt()
                 probe_registry.acquire_halt(uid, "monitor")
-            event_manager.log("info",
+            _log_monitor("info",
                               f"Monitor: 目标已复位 (reset, run={run})")
             state = "running" if run else "halted"
             return {"success": True, "state": state}
         except Exception as e:
-            event_manager.log("warning", f"Monitor: reset 目标失败: {e}")
+            _log_monitor("warning", f"Monitor: reset 目标失败: {e}")
             return {"success": False, "error": str(e)}
 
     def get_core_state(self, uid: str) -> dict:
@@ -669,14 +673,14 @@ class MonitorBackend:
                     else:
                         message = ("目标内核已暂停（非 Monitor 主动暂停），采样值不会变化。"
                                    "可能命中断点 / 刚做过复位或 Flash 操作，请点击 Run 恢复运行。")
-                    event_manager.log(
+                    _log_monitor(
                         "warning",
                         f"Monitor: 目标内核已暂停{pc_text}，采样值不会变化 "
                         f"(owners={sorted(owners) or 'none'}, probe {uid[:16]})",
                     )
                     event_manager.emit("monitor.warning", {"uid": uid, "message": message})
                 elif last_halted and not halted:
-                    event_manager.log(
+                    _log_monitor(
                         "info", f"Monitor: 目标内核已恢复运行 (probe {uid[:16]})")
                 last_halted = halted
 
@@ -737,7 +741,7 @@ class MonitorBackend:
                 rec.close()
             except OSError as e:
                 logger.warning(f"Monitor: 落盘文件关闭失败: {e}")
-        event_manager.log("info", f"Monitor: 采样线程退出 (probe {uid[:16]})")
+        _log_monitor("info", f"Monitor: 采样线程退出 (probe {uid[:16]})")
 
     def _commit_sample(self, uid: str, t_ms: float, values: list,
                        pending_samples: list) -> None:
@@ -845,7 +849,7 @@ class MonitorBackend:
                 f"Monitor pipelined read failed, disable pipelining for probe "
                 f"{uid[:16]}: {e}"
             )
-            event_manager.log("warning",
+            _log_monitor("warning",
                               f"Monitor: 流水线读取失败，已降级为串行读取 ({e})")
             self._pipeline_disabled[uid] = True
             results = self._read_variables_serial(target, groups)
@@ -1406,7 +1410,7 @@ class MonitorBackend:
                     info["capture_lost_bytes"] = max(
                         int(info.get("capture_lost_bytes", 0)),
                         int(res.get("dropped_bytes") or 0))
-                    event_manager.log(
+                    _log_monitor(
                         "warning",
                         f"Monitor J-Scope RTT+: 上行 capture 已覆盖部分数据 "
                         f"(dropped={res.get('dropped_bytes')}B)")
@@ -1437,7 +1441,7 @@ class MonitorBackend:
                         rtt_backend, uid, cursor, 0.05, is_paused)
             if pending_samples:
                 self._emit_samples(uid, pending_samples)
-            event_manager.log(
+            _log_monitor(
                 "info", f"Monitor J-Scope RTT+: 采样线程退出 (probe {uid[:16]})")
         except Exception as e:
             logger.exception("Monitor J-Scope RTT+ sample loop failed")
@@ -1484,7 +1488,7 @@ class MonitorBackend:
                 timestamp_raw, decoded = decode_sample(frame, types)
                 t_us, missing = timeline.push(frame.seq, timestamp_raw)
                 if missing:
-                    event_manager.log(
+                    _log_monitor(
                         "warning",
                         f"Monitor RTT+: 丢失 {missing} 个采样帧 "
                         f"(seq gap at {frame.seq})")
@@ -1513,7 +1517,7 @@ class MonitorBackend:
                     # blocked; resume on a frame boundary at the next frame.
                     stream = FrameStream(sizes)
                     timeline = SampleTimeline()
-                    event_manager.log("info", "Monitor RTT+: 暂停采样，排空并丢弃数据")
+                    _log_monitor("info", "Monitor RTT+: 暂停采样，排空并丢弃数据")
                 was_paused = is_paused
 
                 res = rtt_backend.read_capture(
@@ -1536,7 +1540,7 @@ class MonitorBackend:
                     info["capture_lost_bytes"] = max(
                         int(info.get("capture_lost_bytes", 0)),
                         int(res.get("dropped_bytes") or 0))
-                    event_manager.log(
+                    _log_monitor(
                         "warning",
                         f"Monitor RTT+: 上行 capture 已覆盖部分数据 "
                         f"(dropped={res.get('dropped_bytes')}B)，尝试按帧重同步")
@@ -1569,7 +1573,7 @@ class MonitorBackend:
 
             if pending_samples:
                 self._emit_samples(uid, pending_samples)
-            event_manager.log("info",
+            _log_monitor("info",
                               f"Monitor RTT+: 采样线程退出 (probe {uid[:16]})")
         except Exception as e:
             logger.exception("Monitor RTT+ sample loop failed")
@@ -1648,7 +1652,7 @@ class MonitorBackend:
                                    {"uid": uid, "error": "探针未连接"})
                 return
 
-            event_manager.log(
+            _log_monitor(
                 "info",
                 f"Monitor RTT: 开始采样 "
                 f"(up channel {up_idx}"
@@ -1699,7 +1703,7 @@ class MonitorBackend:
                 cursor = int(res.get("cursor") or cursor)
 
                 if res.get("lost"):
-                    event_manager.log(
+                    _log_monitor(
                         "warning",
                         f"Monitor RTT: 上行缓存已覆盖部分数据 "
                         f"（dropped={res.get('dropped_bytes')}B），采样时间轴可能不连续")
@@ -1726,7 +1730,7 @@ class MonitorBackend:
             if pending_samples:
                 self._emit_samples(uid, pending_samples)
 
-            event_manager.log("info",
+            _log_monitor("info",
                               f"Monitor RTT: 采样线程退出 (probe {uid[:16]})")
         except Exception as e:
             logger.exception("Monitor RTT sample loop failed")
@@ -1937,13 +1941,13 @@ class MonitorBackend:
                     dwarfinfo = elf.get_dwarf_info()
                     self._dwarf_info[uid] = dwarfinfo
                     self._dwarf_cache[uid] = self._build_dwarf_cache(dwarfinfo)
-                    event_manager.log(
+                    _log_monitor(
                         "info",
                         f"Monitor: DWARF 已解析，"
                         f"{len(self._dwarf_cache[uid])} 个全局变量类型缓存")
                 else:
                     self._dwarf_cache[uid] = {}
-                    event_manager.log("info",
+                    _log_monitor("info",
                                       "Monitor: ELF 无 DWARF 信息，类型按 size 猜测")
             except Exception as e:
                 # DWARF 解析失败不影响主流程，回退到 size 猜测
@@ -1966,7 +1970,7 @@ class MonitorBackend:
                 1 for info in decoder.symbol_dict.values()
                 if info.type == "STT_OBJECT"
             )
-            event_manager.log("info",
+            _log_monitor("info",
                               f"Monitor: ELF 已加载 ({path}), {var_count} 个变量符号")
             return {"success": True, "symbol_count": var_count, "path": path}
         except Exception as e:

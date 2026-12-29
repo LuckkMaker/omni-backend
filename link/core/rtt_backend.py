@@ -17,7 +17,11 @@ from typing import Optional
 
 from core.pyocd_backend import backend
 from core.events import event_manager
+
 from core.probe_registry import probe_registry
+
+def _log_rtt(level: str, message: str) -> None:
+    event_manager.log(level, message.removeprefix("RTT: "), "rtt")
 
 logger = logging.getLogger(__name__)
 
@@ -442,7 +446,7 @@ class RTTBackend:
         if token is None:
             return False
         token.cancel.set()
-        event_manager.log("warning", f"RTT: 已请求取消正在进行的启动（{reason}）")
+        _log_rtt("warning", f"RTT: 已请求取消正在进行的启动（{reason}）")
         return True
 
     def _start_inner(
@@ -533,7 +537,7 @@ class RTTBackend:
                 state = target.get_state()
                 originally_halted = (state == Target.State.HALTED)
                 originally_running = (state == Target.State.RUNNING)
-                event_manager.log("info", f"RTT: target state before search: {state}")
+                _log_rtt("info", f"RTT: target state before search: {state}")
             except Exception:
                 pass
 
@@ -549,28 +553,28 @@ class RTTBackend:
                 # 不可读区段的失败（J-Link 首次失败可达数秒）。
                 ram_regions.sort(key=self._rtt_region_priority)
                 if ram_regions:
-                    event_manager.log("info", f"RTT: found {len(ram_regions)} RAM region(s):")
+                    _log_rtt("info", f"RTT: found {len(ram_regions)} RAM region(s):")
                     for i, r in enumerate(ram_regions):
-                        event_manager.log("info", f"RTT:   [{i}] 0x{r.start:08X} "
+                        _log_rtt("info", f"RTT:   [{i}] 0x{r.start:08X} "
                                           f"size=0x{r.length:X} ({r.length} bytes)"
                                           f"{f' (default)' if getattr(r, 'is_default', False) else ''}")
                 else:
-                    event_manager.log("warning", "RTT: no RAM region found in memory map")
+                    _log_rtt("warning", "RTT: no RAM region found in memory map")
             except Exception as e:
-                event_manager.log("warning", f"RTT: failed to get RAM regions: {e}")
+                _log_rtt("warning", f"RTT: failed to get RAM regions: {e}")
 
             # halt 目标，确保内存读取可靠（对标 CLI 的 connect_mode='halt'）
             try:
                 target.halt()
-                event_manager.log("info", "RTT: target halted for control block search")
+                _log_rtt("info", "RTT: target halted for control block search")
             except Exception as e:
-                event_manager.log("warning", f"RTT: halt failed (will try anyway): {e}")
+                _log_rtt("warning", f"RTT: halt failed (will try anyway): {e}")
 
             # 目标当前停在哪：这是"控制块不存在"时最有价值的信息。
             # 以前这里 dump 每个 RAM region 前 32 字节，但控制块几乎从不落在
             # region 起始处（本固件在 0x20000840，region 起始 0x20000000 完全是
             # 别的东西），所以那几行 hex 只会把人引向错误方向。
-            event_manager.log("info", f"RTT: 目标状态 {state}，开始定位控制块")
+            _log_rtt("info", f"RTT: 目标状态 {state}，开始定位控制块")
 
             cb = None
             last_error = None
@@ -606,7 +610,7 @@ class RTTBackend:
                         if RTTBackend._is_stale_block(cb_obj):
                             if addr not in stale_blocks:
                                 stale_blocks.append(addr)
-                            event_manager.log(
+                            _log_rtt(
                                 "warning",
                                 f"RTT: 0x{addr:08X} 处控制块的通道名是未初始化数据"
                                 f"（{origin}），判定为残留控制块，忽略")
@@ -614,19 +618,19 @@ class RTTBackend:
                         # 记下控制块地址：轮询线程据此判断控制块是否已被
                         # 新固件覆盖（boot 直接跳 app、不复位时没有 S_RESET_ST）。
                         cb_obj._omni_cb_address = addr
-                        event_manager.log("info", f"RTT: 控制块已确认 @0x{addr:08X}（{origin}）")
+                        _log_rtt("info", f"RTT: 控制块已确认 @0x{addr:08X}（{origin}）")
                         return cb_obj
-                    event_manager.log("warning", f"RTT: 0x{addr:08X} 处有 RTT 标识但无 up channel"
+                    _log_rtt("warning", f"RTT: 0x{addr:08X} 处有 RTT 标识但无 up channel"
                                       f"（{origin}），忽略")
                 except Exception as e:
-                    event_manager.log("warning", f"RTT: 解析 0x{addr:08X} 失败（{origin}）: {e}")
+                    _log_rtt("warning", f"RTT: 解析 0x{addr:08X} 失败（{origin}）: {e}")
                 return None
 
             def _log_scan_result(r, res) -> None:
                 """把一次 region 扫描的结论压缩成一两条日志（不再逐 64B 段刷屏）。"""
                 failures = res.get("failures") or []
                 if res.get("unreadable"):
-                    event_manager.log(
+                    _log_rtt(
                         "warning",
                         f"RTT: region 0x{r.start:08X} 不可读，已跳过"
                         + (f"（{failures[0]}）" if failures else ""))
@@ -635,12 +639,12 @@ class RTTBackend:
                     shown = "；".join(failures[:2])
                     more = f" 等共 {res.get('failure_count', len(failures))} 段" \
                         if res.get("failure_count", len(failures)) > 2 else ""
-                    event_manager.log(
+                    _log_rtt(
                         "info",
                         f"RTT: region 0x{r.start:08X} 部分区段不可读（{shown}{more}），"
                         "已扫描可读部分")
                 if res["hit"] is None:
-                    event_manager.log("info", f"RTT: no control block in region 0x{r.start:08X}")
+                    _log_rtt("info", f"RTT: no control block in region 0x{r.start:08X}")
 
             def _search_control_block(limit_bytes: Optional[int] = None):
                 """在所有 RAM region 中搜索 RTT 控制块
@@ -665,11 +669,11 @@ class RTTBackend:
                         scan_failures.append(msg)
                         if not last_error:
                             last_error = msg
-                        event_manager.log("info",
+                        _log_rtt("info",
                                           f"RTT: 用户指定范围 0x{address:08X} 在本次启动中"
                                           "已确认不可读，跳过重复尝试")
                         return None
-                    event_manager.log("info", f"RTT: searching at specified address 0x{address:08X}"
+                    _log_rtt("info", f"RTT: searching at specified address 0x{address:08X}"
                                       f"{f' size=0x{size:X}' if size else ''}...")
                     if size:
                         res = self._fast_scan_region(target, address, size,
@@ -706,7 +710,7 @@ class RTTBackend:
                     if _in_dead_range(r.start, r.start + r.length):
                         scan_failures.append(
                             f"0x{r.start:08X}~0x{r.start + r.length:08X} 不可读（已确认）")
-                        event_manager.log("info",
+                        _log_rtt("info",
                                           f"RTT: region 0x{r.start:08X} 本次启动中已确认"
                                           "不可读，跳过")
                         continue
@@ -714,7 +718,7 @@ class RTTBackend:
                     if limit_bytes is not None and r.length > limit_bytes:
                         effective = limit_bytes
                     scope = f"first {effective // 1024}KiB" if effective else "all"
-                    event_manager.log("info", f"RTT: scanning RAM region 0x{r.start:08X} "
+                    _log_rtt("info", f"RTT: scanning RAM region 0x{r.start:08X} "
                                       f"(size=0x{r.length:X}, scope={scope})...")
                     res = self._fast_scan_region(target, r, max_bytes=effective,
                                                  cancel=token.cancel)
@@ -747,17 +751,17 @@ class RTTBackend:
                     if elf_backend.is_loaded(uid):
                         sym_addr = elf_backend.get_symbol_address(uid, RTT_CB_SYMBOL)
                 except Exception as e:
-                    event_manager.log("info", f"RTT: 查询 {RTT_CB_SYMBOL} 符号失败: {e}")
+                    _log_rtt("info", f"RTT: 查询 {RTT_CB_SYMBOL} 符号失败: {e}")
                 if sym_addr:
                     in_ram = any(r.start <= sym_addr < r.start + r.length for r in ram_regions)
                     if in_ram:
-                        event_manager.log("info", f"RTT: ELF 符号 {RTT_CB_SYMBOL} = "
+                        _log_rtt("info", f"RTT: ELF 符号 {RTT_CB_SYMBOL} = "
                                           f"0x{sym_addr:08X}，直接校验...")
                         try:
                             head = bytes(target.read_memory_block8(sym_addr, RTT_CB_ID_LEN))
                         except Exception as e:
                             head = b''
-                            event_manager.log("warning",
+                            _log_rtt("warning",
                                               f"RTT: 读符号地址 0x{sym_addr:08X} 失败: {e}")
                         # 只比较 "SEGGER RTT" 这 10 字节：acID 是 16 字节数组，
                         # 后面的字节依 SEGGER 版本/编译期 SEGGER_RTT_SECTION 处理方式
@@ -766,19 +770,19 @@ class RTTBackend:
                         if head.startswith(RTT_CB_ID):
                             cb = _try_parse_at(sym_addr, f"{RTT_CB_SYMBOL} 符号")
                         elif head:
-                            event_manager.log("info",
+                            _log_rtt("info",
                                               f"RTT: 符号地址 0x{sym_addr:08X} 处不是已初始化的控制块"
                                               f"（当前 acID={head!r}）——固件可能还没跑到 "
                                               f"SEGGER_RTT_Init()")
                             symbol_checked = True
                     elif sym_addr:
-                        event_manager.log("info", f"RTT: 符号 {RTT_CB_SYMBOL}=0x{sym_addr:08X} "
+                        _log_rtt("info", f"RTT: 符号 {RTT_CB_SYMBOL}=0x{sym_addr:08X} "
                                           f"不在任何 RAM region 内，跳过")
 
             # 第1轮：低地址快速探测（每个 RAM region 前 16KB）。控制块就在 .bss 前部
             # 时（绝大多数固件）这一步即可命中；16KB@28KB/s ≈ 0.6s，远快于原来的 64KB。
             if cb is None and not _cancelled():
-                event_manager.log("info", "RTT: 低地址快速探测（每个 RAM region 前 16KB）...")
+                _log_rtt("info", "RTT: 低地址快速探测（每个 RAM region 前 16KB）...")
                 cb = _search_control_block(limit_bytes=0x4000)
 
             if _cancelled():
@@ -796,12 +800,12 @@ class RTTBackend:
             # 此时反复复位运行只是在烧时间（实测每次复位+全扫约 8s，
             # 两轮就是 17s），改用一次完整扫描确认即可。
             if cb is None and address is None and target_halted and symbol_checked:
-                event_manager.log("info",
+                _log_rtt("info",
                                   "RTT: 控制块地址上仍是未初始化数据，跳过复位重试，"
                                   "只做一次完整扫描确认...")
                 cb = _search_control_block()
             elif cb is None and address is None and target_halted:
-                event_manager.log("info",
+                _log_rtt("info",
                                   "RTT: 未找到控制块，执行【复位并运行】让固件初始化 RTT...")
                 reset_attempts = 0
                 max_reset_attempts = 2
@@ -814,7 +818,7 @@ class RTTBackend:
                         target.reset(reset_type=None)   # 复位使固件从启动代码重新执行
                         target.resume()                 # 运行，让 RTT 初始化代码执行
                     except Exception as e:
-                        event_manager.log("warning", f"RTT: 复位运行目标失败: {e}")
+                        _log_rtt("warning", f"RTT: 复位运行目标失败: {e}")
                         break
 
                     # 用 Event.wait 而不是 sleep：Stop/超时能在 1.2s 等待中立刻打断
@@ -827,7 +831,7 @@ class RTTBackend:
                     except Exception:
                         pass
 
-                    event_manager.log("info",
+                    _log_rtt("info",
                                       f"RTT: 复位运行后重试搜索控制块 "
                                       f"(attempt {reset_attempts}/{max_reset_attempts})...")
                     cb = _search_control_block()
@@ -836,13 +840,13 @@ class RTTBackend:
                         break
 
                     if reset_attempts < max_reset_attempts:
-                        event_manager.log("info",
+                        _log_rtt("info",
                                           "RTT: 仍未找到控制块，再次复位运行尝试初始化...")
 
             # 目标正运行但低地址未命中：控制块可能位于 RAM 高地址，做一次完整扫描确认
             # （用户显式指定地址时只该看那个地址，重复"全扫"只是在同一个地址上重试）
             if cb is None and address is None and not target_halted and not _cancelled():
-                event_manager.log("info", "RTT: 低地址未命中，对全部 RAM 完整扫描...")
+                _log_rtt("info", "RTT: 低地址未命中，对全部 RAM 完整扫描...")
                 cb = _search_control_block()
 
             if _cancelled():
@@ -887,13 +891,13 @@ class RTTBackend:
                     msg += ("请确认固件已链接并初始化 SEGGER RTT 库"
                             "（SEGGER_RTT_Init / SEGGER_RTT_ConfigUpBuffer），"
                             "或在启动参数中显式指定控制块地址。")
-                event_manager.log("error", f"RTT: {msg}")
+                _log_rtt("error", f"RTT: {msg}")
                 return {"success": False, "error": msg}
 
             num_up = len(cb.up_channels)
             num_down = len(cb.down_channels)
 
-            event_manager.log("info", f"RTT: control block found, {num_up} up channels, {num_down} down channels")
+            _log_rtt("info", f"RTT: control block found, {num_up} up channels, {num_down} down channels")
 
             # 验证 channel 索引有效性
             if up_channel >= num_up:
@@ -937,7 +941,7 @@ class RTTBackend:
             with self._reset_events_lock:
                 self._reset_events.pop(uid, None)
 
-            event_manager.log("info", f"RTT: started (up={up_channel}, down={down_channel})")
+            _log_rtt("info", f"RTT: started (up={up_channel}, down={down_channel})")
             event_manager.emit("rtt.started", {"uid": uid})
 
             # 启动轮询线程（线程持有 session 对象，stop 后不会被新会话"复活"）
@@ -950,7 +954,7 @@ class RTTBackend:
 
         except Exception as e:
             logger.exception("RTT start failed")
-            event_manager.log("error", f"RTT: start failed: {e}")
+            _log_rtt("error", f"RTT: start failed: {e}")
             event_manager.emit("rtt.error", {"uid": uid, "error": str(e)})
             return {"success": False, "error": str(e)}
 
@@ -1030,7 +1034,7 @@ class RTTBackend:
             try:
                 target.halt()
             except Exception as e:
-                event_manager.log("warning", f"RTT: 扫描控制块时 halt 失败: {e}")
+                _log_rtt("warning", f"RTT: 扫描控制块时 halt 失败: {e}")
 
             # 当前 ELF 的 _SEGGER_RTT 地址只作为提示/排序依据，不作为"正确固件"的判据。
             elf_cb_addr = None
@@ -1059,7 +1063,7 @@ class RTTBackend:
                             target, start,
                             max_bytes=(min(length, scope) if scope else length))
                         if res.get("unreadable"):
-                            event_manager.log("info", f"RTT: 扫描 0x{start:08X} 不可读，跳过")
+                            _log_rtt("info", f"RTT: 扫描 0x{start:08X} 不可读，跳过")
                         for cand in res["candidates"]:
                             if cand not in found:
                                 found.append(cand)
@@ -1070,7 +1074,7 @@ class RTTBackend:
                 _collect(RTT_SCAN_QUICK_BYTES)
                 if not found and address is None:
                     # 低地址没命中时才做全 RAM 扫描（控制块被链接到高地址等少见情况）
-                    event_manager.log("info", "RTT: 低地址未发现控制块，改为全 RAM 扫描...")
+                    _log_rtt("info", "RTT: 低地址未发现控制块，改为全 RAM 扫描...")
                     _collect(None)
 
                 candidates = []
@@ -1081,14 +1085,14 @@ class RTTBackend:
                         cb_obj = RTTControlBlock.from_target(target, address=cand, size=0)
                         cb_obj.start()
                     except Exception as e:
-                        event_manager.log("info", f"RTT: 候选 0x{cand:08X} 解析失败: {e}")
+                        _log_rtt("info", f"RTT: 候选 0x{cand:08X} 解析失败: {e}")
                         continue
                     if len(cb_obj.up_channels) == 0:
                         continue
                     # 残留控制块（通道名指向未初始化内存）：列进选择弹窗只会让
                     # 用户选到"连上却没有数据"的旧块。
                     if self._is_stale_block(cb_obj):
-                        event_manager.log(
+                        _log_rtt(
                             "info",
                             f"RTT: 候选 0x{cand:08X} 的通道名是未初始化数据，"
                             "判定为残留控制块并跳过")
@@ -1105,7 +1109,7 @@ class RTTBackend:
                 # 在更高的 .bss 地址，旧残留块留在低地址）。仅作默认排序提示。
                 candidates.sort(key=lambda c: (0 if c["matches_elf"] else 1,
                                                -c["address"]))
-                event_manager.log(
+                _log_rtt(
                     "info", f"RTT: 控制块扫描完成，发现 {len(candidates)} 个候选: "
                     + (", ".join(f"0x{c['address']:08X}" for c in candidates) or "无"))
                 return {"success": True, "candidates": candidates}
@@ -1117,7 +1121,7 @@ class RTTBackend:
                         pass
         except Exception as e:
             logger.exception("RTT scan candidates failed")
-            event_manager.log("error", f"RTT: 扫描控制块失败: {e}")
+            _log_rtt("error", f"RTT: 扫描控制块失败: {e}")
             return {"success": False, "error": str(e)}
         finally:
             op_lock.release()
@@ -1239,7 +1243,7 @@ class RTTBackend:
             session.stop.wait(sleep_for)
 
         # 线程退出时清理
-        event_manager.log("info", f"RTT: polling stopped for probe {uid[:16]}")
+        _log_rtt("info", f"RTT: polling stopped for probe {uid[:16]}")
 
     def _read_dhcsr(self, uid: str, target) -> Optional[int]:
         """读取 Cortex-M DHCSR，并记录 S_RESET_ST 复位事件。
@@ -1353,7 +1357,7 @@ class RTTBackend:
                 reason = "目标内核暂停（S_HALT）"
             else:
                 reason = "控制块已被覆盖，固件已切换（无复位跳转）"
-            event_manager.log(
+            _log_rtt(
                 "info",
                 f"RTT: 检测到{reason}，恢复运行并停止当前 RTT 会话，"
                 "等待重新扫描控制块...")
@@ -1361,7 +1365,7 @@ class RTTBackend:
                 try:
                     target.resume()
                 except Exception as e:
-                    event_manager.log("warning", f"RTT: 自动 resume 失败: {e}")
+                    _log_rtt("warning", f"RTT: 自动 resume 失败: {e}")
             # 原控制块地址可能已属于旧固件，停止会话让前端重新扫描选择。
             self.stop(uid, reason="reset")
         except Exception:
@@ -1385,10 +1389,10 @@ class RTTBackend:
         try:
             session.target.resume()
             probe_registry.clear_halt(uid)
-            event_manager.log("info", "RTT: 目标内核已运行 (run)")
+            _log_rtt("info", "RTT: 目标内核已运行 (run)")
             return {"success": True, "state": "running"}
         except Exception as e:
-            event_manager.log("warning", f"RTT: run 目标失败: {e}")
+            _log_rtt("warning", f"RTT: run 目标失败: {e}")
             return {"success": False, "error": str(e)}
 
     def halt_target(self, uid: str) -> dict:
@@ -1402,10 +1406,10 @@ class RTTBackend:
         try:
             session.target.halt()
             probe_registry.acquire_halt(uid, "rtt")
-            event_manager.log("info", "RTT: 目标内核已暂停 (halt)")
+            _log_rtt("info", "RTT: 目标内核已暂停 (halt)")
             return {"success": True, "state": "halted"}
         except Exception as e:
-            event_manager.log("warning", f"RTT: halt 目标失败: {e}")
+            _log_rtt("warning", f"RTT: halt 目标失败: {e}")
             return {"success": False, "error": str(e)}
 
     def reset_target(self, uid: str, run: bool = True) -> dict:
@@ -1443,7 +1447,7 @@ class RTTBackend:
                 return {"success": False,
                         "error": "上一次复位/启动尚未完成，请稍后再试"}
             # 僵尸线程遗留的僵死锁：强制重建锁并接管，避免用户被永久卡住
-            event_manager.log("warning",
+            _log_rtt("warning",
                               f"RTT: 检测到僵尸操作锁（已持 {held_for:.1f}s），强制接管重试复位")
             with self._global_lock:
                 self._ops_locks.pop(uid, None)
@@ -1464,22 +1468,22 @@ class RTTBackend:
         try:
             # 复位分步日志：J-Link 下复位可能在某一步永久挂起（疑似 SWD 或 J-Link 驱动阻塞），
             # 卡住时日志会停在对应 [n/3] 以定位挂起点。
-            event_manager.log("info", "RTT: reset[1/3] halt...")
+            _log_rtt("info", "RTT: reset[1/3] halt...")
             # 1) halt 目标（确保安全操作）
             try:
                 session.target.halt()
             except Exception:
                 pass
 
-            event_manager.log("info", "RTT: reset[2/3] core reset...")
+            _log_rtt("info", "RTT: reset[2/3] core reset...")
             # 2) 复位目标芯片；--no-run 用 reset_and_halt，避免 reset 后自动运行
             if run:
                 session.target.reset(reset_type=None)
             else:
                 session.target.reset_and_halt()
-            event_manager.log("info", f"RTT: 目标已复位 (run={run})")
+            _log_rtt("info", f"RTT: 目标已复位 (run={run})")
 
-            event_manager.log("info", "RTT: reset[3/3] resume...")
+            _log_rtt("info", "RTT: reset[3/3] resume...")
             if run:
                 # 3) resume 目标，让固件继续运行（重启固件），不重搜/重初始化 RTT 控制块
                 try:
@@ -1494,7 +1498,7 @@ class RTTBackend:
             # 该标志时会消费 expect_reset 并跳过停止会话（读 DHCSR 本身即清标志），
             # 从而不会把下一次真实复位也吞掉。
             state = "running" if run else "halted"
-            event_manager.log("info", "RTT: reset 完成，仅芯片复位")
+            _log_rtt("info", "RTT: reset 完成，仅芯片复位")
             return {"success": True, "state": state}
         except Exception as e:
             # 复位失败时撤销标记，避免下一次真实复位被吞掉
@@ -1502,7 +1506,7 @@ class RTTBackend:
                 rtt_session = self._sessions.get(uid)
                 if rtt_session is not None:
                     rtt_session.expect_reset = False
-            event_manager.log("warning", f"RTT: reset 目标失败: {e}")
+            _log_rtt("warning", f"RTT: reset 目标失败: {e}")
             return {"success": False, "error": str(e)}
         finally:
             # 只释放本线程实际获取到的操作锁；绝不释放被内层逻辑覆盖/从未持有的锁
@@ -1812,7 +1816,7 @@ class RTTBackend:
             if thread is not None and thread is not threading.current_thread():
                 thread.join(timeout=1.0)
 
-        event_manager.log("info", f"RTT: stopped (reason={reason})")
+        _log_rtt("info", f"RTT: stopped (reason={reason})")
         event_manager.emit("rtt.stopped", {"uid": uid, "reason": reason})
         return {"success": True}
 

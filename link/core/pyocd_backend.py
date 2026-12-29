@@ -15,14 +15,19 @@ from enum import Enum
 
 from core.interface import BackendInterface, ProbeInfo, TargetInfo, FlashResult, FlashRegionInfo, SectorInfo, RamRegionInfo
 from core.events import event_manager
+
 from core.probe_registry import probe_registry
+
+def _log_system(level: str, message: str) -> None:
+    event_manager.log(level, message, "system")
+
+def _log_flash(level: str, message: str) -> None:
+    event_manager.log(level, message, "flash")
 
 logger = logging.getLogger(__name__)
 
-
 class FlashOperationCancelled(Exception):
     """内部信号：烧录/擦除途中用户请求取消，由操作外层 except 捕获转成 FlashResult。"""
-
 
 # 拔出判定所需的连续缺失轮询次数（去抖）：CMSIS-DAP 探针连接成功后可能短暂
 # 重新枚举（USB reset），并非真正拔出，需连续缺失多轮才判定为拔出。
@@ -49,14 +54,12 @@ LINK_FAULT_MARKERS = (
     "broken pipe",
 )
 
-
 def is_link_fault(exc: BaseException) -> bool:
     """异常是否表示探针 USB 链路已失效（而不是目标/参数/算法错误）。"""
     if isinstance(exc, OSError) and getattr(exc, "errno", None) == 5:
         return True
     text = str(exc).lower()
     return any(marker in text for marker in LINK_FAULT_MARKERS)
-
 
 def link_fault_hint(probe_uid: str | None = None) -> str:
     """链路失效后的可执行提示：原地 force 重连即可恢复，不必重启后端或拔插。"""
@@ -67,14 +70,12 @@ def link_fault_hint(probe_uid: str | None = None) -> str:
         "无需重启后端或重新插拔探针。"
     )
 
-
 class ProbeState(Enum):
     """探针连接状态"""
     DISCONNECTED = "disconnected"
     CONNECTING = "connecting"
     CONNECTED = "connected"
     ERROR = "error"
-
 
 @dataclass
 class ProbeSession:
@@ -148,10 +149,10 @@ class PyOCDBackend(BackendInterface):
         """
         with self._cancel_lock:
             if self._op_seq <= 0:
-                event_manager.log("warning", "当前没有正在进行的 Flash 操作，取消请求已忽略")
+                _log_flash("warning", "当前没有正在进行的 Flash 操作，取消请求已忽略")
                 return
             self._cancel_for_op = self._op_seq
-        event_manager.log("warning", "操作取消请求已发送")
+        _log_flash("warning", "操作取消请求已发送")
 
     def _begin_operation(self) -> None:
         """Flash 操作开始：推进操作序号，使此前的取消请求自然失效。"""
@@ -427,7 +428,7 @@ class PyOCDBackend(BackendInterface):
                         si.state.value if si else None, sess_dump,
                         list(self._connect_inflight), id(self),
                     )
-                    event_manager.log(
+                    _log_system(
                         "info",
                         f"Probe removal confirmed: {uid} "
                         f"(engaged={uid in engaged}, cached={uid in self._probe_info_cache}, "
@@ -535,7 +536,7 @@ class PyOCDBackend(BackendInterface):
                 logger.info("Probe health check: device gone (uid=%s): %s: %s",
                             probe_uid, type(last_exc).__name__, last_exc)
                 # 同步到 UI 日志，便于用户侧直接看到判定原因
-                event_manager.log(
+                _log_system(
                     "warning",
                     f"Probe health check failed ({probe_uid[:16]}): "
                     f"{type(last_exc).__name__}: {last_exc}",
@@ -546,7 +547,7 @@ class PyOCDBackend(BackendInterface):
             now = time.monotonic()
             if now - self._health_warn_at.get(probe_uid, 0.0) >= 10.0:
                 self._health_warn_at[probe_uid] = now
-                event_manager.log(
+                _log_system(
                     "warning",
                     f"Probe health check inconclusive ({probe_uid[:16]}): "
                     f"{type(last_exc).__name__}: {last_exc}",
@@ -668,11 +669,11 @@ class PyOCDBackend(BackendInterface):
                 from core.pack_manager import ensure_pack_targets
                 loaded = ensure_pack_targets(packs)
                 if loaded:
-                    event_manager.log("info", "Attached CMSIS-Pack: " + ", ".join(
+                    _log_system("info", "Attached CMSIS-Pack: " + ", ".join(
                         os.path.basename(p) for p in loaded))
             except Exception as e:
                 logger.error("Failed to attach CMSIS-Pack %s: %s", packs, e)
-                event_manager.log("error", f"Failed to attach CMSIS-Pack: {e}")
+                _log_system("error", f"Failed to attach CMSIS-Pack: {e}")
                 return False
 
         # 已连接且连接模式没变：直接复用会话，不再关闭-重开。
@@ -727,9 +728,9 @@ class PyOCDBackend(BackendInterface):
             # 若保持 halted 断开，芯片会停在暂停/低功耗状态，后续重连常需手动复位才能恢复。
             # 加超时：close() 可能卡在原生 USB/DLL 调用里，不能把整个连接请求无限拖住。
             self._close_session_sync(probe_uid, old_session, timeout=5.0)
-            event_manager.log("info", f"Closed stale session for {probe_uid} before reconnect")
+            _log_system("info", f"Closed stale session for {probe_uid} before reconnect")
 
-        event_manager.log("info", f"Connecting to probe {probe_uid}...")
+        _log_system("info", f"Connecting to probe {probe_uid}...")
 
         # 确定目标型号
         target_override = target or self._pending_target or self.DEFAULT_TARGET
@@ -863,7 +864,7 @@ class PyOCDBackend(BackendInterface):
                 pass
             try:
                 late.close()
-                event_manager.log("warning",
+                _log_system("warning",
                                   "连接在超时后才完成，已自动关闭迟到的会话（释放探针）")
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Failed to close late session: %s", exc)
@@ -884,7 +885,7 @@ class PyOCDBackend(BackendInterface):
                     # 跳过；这里补一次，确保迟到的会话一定被关闭。
                     _close_late_session(future, timeout_flag)
                     last_error = f"连接超时（{int(CONNECT_TIMEOUT)}秒），目标可能未上电或未复位"
-                    event_manager.log("error", f"Connection timeout: {last_error}")
+                    _log_system("error", f"Connection timeout: {last_error}")
                 except Exception as e:
                     last_error = str(e)
                     # JTAG 模式下通信失败，降速重试
@@ -895,7 +896,7 @@ class PyOCDBackend(BackendInterface):
                         # 3. JTAG scan chain 未正确配置（多设备链）
                         # 4. 探针固件不支持 JTAG（部分 J-Link 型号）
                         if actual_speed > JTAG_FALLBACK_SPEED:
-                            event_manager.log("warning",
+                            _log_system("warning",
                                               f"JTAG connect failed at {actual_speed}Hz: {e}; "
                                               f"retrying at {JTAG_FALLBACK_SPEED}Hz...")
                             fallback_flag = _late_flag()
@@ -906,7 +907,7 @@ class PyOCDBackend(BackendInterface):
                                 session = future2.result(timeout=CONNECT_TIMEOUT)
                                 if session is not None:
                                     last_error = None
-                                    event_manager.log("info",
+                                    _log_system("info",
                                                       f"JTAG connected at fallback {JTAG_FALLBACK_SPEED}Hz")
                             except concurrent.futures.TimeoutError:
                                 fallback_flag["timed_out"] = True
@@ -926,7 +927,7 @@ class PyOCDBackend(BackendInterface):
                                 "3. 探针不支持 JTAG 模式\n"
                                 "建议：尝试使用 SWD 接口连接"
                             )
-                            event_manager.log("error", f"JTAG connection failed: {last_error}")
+                            _log_system("error", f"JTAG connection failed: {last_error}")
 
             finally:
                 # 不等待 worker 线程完成：DAPLink/USB 卡死时，
@@ -938,7 +939,7 @@ class PyOCDBackend(BackendInterface):
                 # _do_connect 返回 None 表示探针未找到
                 if last_error is None:
                     last_error = f"Probe {probe_uid[:16]} not found"
-                    event_manager.log("error", last_error)
+                    _log_system("error", last_error)
                     event_manager.emit("probe.disconnected", {"uid": probe_uid, "reason": "not_found"})
                 else:
                     event_manager.emit("probe.disconnected", {"uid": probe_uid, "reason": "error"})
@@ -962,9 +963,9 @@ class PyOCDBackend(BackendInterface):
             with self._lock:
                 session_info.target_info = target_info
 
-            event_manager.log("info", f"Connected to {probe_uid}")
+            _log_system("info", f"Connected to {probe_uid}")
             if target_info:
-                event_manager.log("info", f"Target: {target_info.part_number} ({target_info.core})")
+                _log_system("info", f"Target: {target_info.part_number} ({target_info.core})")
 
             # 诊断：输出 CMSIS-DAP 传输参数
             try:
@@ -978,7 +979,7 @@ class PyOCDBackend(BackendInterface):
                         pkt_size = link.identify(link.ID.MAX_PACKET_SIZE) if hasattr(link, 'identify') else '?'
                         pkt_count = link.identify(link.ID.MAX_PACKET_COUNT) if hasattr(link, 'identify') else '?'
                         proto = "v2 (WinUSB bulk)" if is_bulk else "v1 (HID)"
-                        event_manager.log("info", f"CMSIS-DAP {proto}, packet_size={pkt_size}, packet_count={pkt_count}, deferred=True")
+                        _log_system("info", f"CMSIS-DAP {proto}, packet_size={pkt_size}, packet_count={pkt_count}, deferred=True")
             except Exception:
                 pass
 
@@ -1005,7 +1006,7 @@ class PyOCDBackend(BackendInterface):
                     ProbeState.DISCONNECTED if session is None else ProbeState.ERROR,
                     f"connect exception: {e}")
                 session_info.error = str(e)
-            event_manager.log("error", f"Connection failed: {e}")
+            _log_system("error", f"Connection failed: {e}")
             event_manager.emit("probe.disconnected", {"uid": probe_uid, "reason": "error"})
             return False
 
@@ -1114,7 +1115,7 @@ class PyOCDBackend(BackendInterface):
         thread.start()
         finished = done.wait(timeout)
         if not finished:
-            event_manager.log(
+            _log_system(
                 "warning",
                 f"旧会话关闭超时（{timeout:.0f}s），继续尝试重连：{uid}",
             )
@@ -1154,7 +1155,7 @@ class PyOCDBackend(BackendInterface):
                 except Exception:
                     pass
         except Exception as e:
-            event_manager.log("warning", f"close session {uid[:16]} exception: {e}")
+            _log_system("warning", f"close session {uid[:16]} exception: {e}")
         finally:
             # 无论成败都通知旧句柄已释放，并清掉"关闭中"登记，允许下一次连接 proceed
             self._notify_session_closed(uid)
@@ -1243,7 +1244,7 @@ class PyOCDBackend(BackendInterface):
             session_info.error = message
         # 与 connect 失败路径一致：生命周期上下文同步成 error，供 /state 与其它后端对账
         probe_registry.mark_error(probe_uid, message)
-        event_manager.log("error", f"USB link fault on {probe_uid[:16]}: {text}")
+        _log_system("error", f"USB link fault on {probe_uid[:16]}: {text}")
         return True
 
     def get_pending_target(self) -> str | None:
@@ -1264,7 +1265,7 @@ class PyOCDBackend(BackendInterface):
             self._set_session_state(session_info, ProbeState.ERROR, "abort_connect")
             session_info.error = error
         probe_registry.mark_error(probe_uid, error)
-        event_manager.log("error", f"Connect aborted: {error}")
+        _log_system("error", f"Connect aborted: {error}")
         event_manager.emit("probe.disconnected", {"uid": probe_uid, "reason": "timeout"})
 
     def _get_session(self, probe_uid: str):
@@ -1477,11 +1478,11 @@ class PyOCDBackend(BackendInterface):
                 from core.pack_manager import ensure_pack_targets
                 loaded = ensure_pack_targets(packs)
                 if loaded:
-                    event_manager.log("info", "Attached CMSIS-Pack: " + ", ".join(
+                    _log_system("info", "Attached CMSIS-Pack: " + ", ".join(
                         os.path.basename(p) for p in loaded))
             except Exception as e:
                 logger.error("Failed to attach CMSIS-Pack %s: %s", packs, e)
-                event_manager.log("error", f"Failed to attach CMSIS-Pack: {e}")
+                _log_system("error", f"Failed to attach CMSIS-Pack: {e}")
                 return False
 
         self.disconnect(probe_uid)
@@ -1492,7 +1493,7 @@ class PyOCDBackend(BackendInterface):
 
         from pyocd.core.helpers import ConnectHelper
 
-        event_manager.log("info", f"Setting target to {part_number}...")
+        _log_system("info", f"Setting target to {part_number}...")
 
         try:
             session = ConnectHelper.session_with_chosen_probe(
@@ -1501,7 +1502,7 @@ class PyOCDBackend(BackendInterface):
                 target_override=part_number,
             )
             if session is None:
-                event_manager.log("error", f"Probe {probe_uid[:16]} not found")
+                _log_system("error", f"Probe {probe_uid[:16]} not found")
                 return False
 
             session.open()
@@ -1522,7 +1523,7 @@ class PyOCDBackend(BackendInterface):
 
             info = session_info.target_info.to_dict() if session_info.target_info else None
             probe_registry.mark_connected(probe_uid, info)
-            event_manager.log("info", f"Target set to {part_number}")
+            _log_system("info", f"Target set to {part_number}")
             event_manager.emit("probe.connected", {
                 "uid": probe_uid,
                 "target": info,
@@ -1530,7 +1531,7 @@ class PyOCDBackend(BackendInterface):
             return True
         except Exception as e:
             logger.exception(f"Failed to set target {part_number}")
-            event_manager.log("error", f"Failed to set target {part_number}: {e}")
+            _log_system("error", f"Failed to set target {part_number}: {e}")
             with self._lock:
                 self._sessions[probe_uid] = ProbeSession(
                     uid=probe_uid,
@@ -1575,7 +1576,7 @@ class PyOCDBackend(BackendInterface):
             flash = region.flash  # Flash 实例（非 FlashRegion）
 
             if erase_type == "chip":
-                event_manager.log("info", "Erasing chip...")
+                _log_flash("info", "Erasing chip...")
                 # 芯片可能由多个 FlashRegion 组成（如 STM32F407：64K + 64K + 896K），
                 # get_boot_memory() 只返回第一个 region；全片擦除的字节数要按所有
                 # FLASH region 求和，否则 bytes_erased 会误报成 64KB。
@@ -1623,7 +1624,7 @@ class PyOCDBackend(BackendInterface):
 
                 flash_regions = [r for r in session.target.memory_map if r.type == MemoryType.FLASH]
                 end_addr = address + size
-                event_manager.log("info", f"Erasing sectors 0x{address:08X}~0x{end_addr:08X}...")
+                _log_flash("info", f"Erasing sectors 0x{address:08X}~0x{end_addr:08X}...")
 
                 # 按 region 分组擦除，避免每扇区 init/uninit
                 # 先找出需要擦除的地址范围，按 region 分组
@@ -1636,7 +1637,7 @@ class PyOCDBackend(BackendInterface):
                             region = r
                             break
                     if not region:
-                        event_manager.log("warning", f"No flash region at 0x{cur:08X}, skipping")
+                        _log_flash("warning", f"No flash region at 0x{cur:08X}, skipping")
                         cur += 0x1000
                         continue
 
@@ -1686,7 +1687,7 @@ class PyOCDBackend(BackendInterface):
                     "unit": "sectors",
                 })
             else:
-                event_manager.log("info", f"Erasing sector at 0x{address:08X}...")
+                _log_flash("info", f"Erasing sector at 0x{address:08X}...")
                 event_manager.emit("flash.progress", {
                     "phase": "erase", "current": 0, "total": 1, "percent": 0,
                     "unit": "operations",
@@ -1708,20 +1709,20 @@ class PyOCDBackend(BackendInterface):
             try:
                 session.target.reset_and_halt()
             except Exception as e:
-                event_manager.log("warning", f"Erase: 擦除后复位失败（后续读取可能不准确）: {e}")
+                _log_flash("warning", f"Erase: 擦除后复位失败（后续读取可能不准确）: {e}")
 
             duration = int((time.time() - start_time) * 1000)
-            event_manager.log("info", f"Erase complete ({duration}ms, {erased_bytes} bytes)")
+            _log_flash("info", f"Erase complete ({duration}ms, {erased_bytes} bytes)")
             return FlashResult(success=True, duration_ms=duration, bytes_erased=erased_bytes)
         except FlashOperationCancelled:
             canceled_ms = int((time.time() - start_time) * 1000)
-            event_manager.log("warning", f"Erase cancelled ({canceled_ms}ms)")
+            _log_flash("warning", f"Erase cancelled ({canceled_ms}ms)")
             return FlashResult(success=False, error="Operation cancelled by user", duration_ms=canceled_ms)
         except Exception as e:
             logger.exception("Erase failed")
             failed_ms = int((time.time() - start_time) * 1000)
             error_text = self._flash_error("擦除", e, failed_ms, probe_uid=probe_uid)
-            event_manager.log("error", error_text)
+            _log_flash("error", error_text)
             return FlashResult(
                 success=False,
                 error=error_text,
@@ -1776,7 +1777,7 @@ class PyOCDBackend(BackendInterface):
         try:
             from pyocd.flash.file_programmer import FileProgrammer
 
-            event_manager.log("info", f"Programming {file_size} bytes from {os.path.basename(file_path)}...")
+            _log_flash("info", f"Programming {file_size} bytes from {os.path.basename(file_path)}...")
 
             # 确定文件格式和基地址
             ext = os.path.splitext(file_path)[1].lower()
@@ -1789,7 +1790,7 @@ class PyOCDBackend(BackendInterface):
                     region = session.target.memory_map.get_boot_memory()
                     if region:
                         kwargs["base_address"] = region.start
-                event_manager.log("info", f"BIN file, base address: 0x{kwargs.get('base_address', 0):08X}")
+                _log_flash("info", f"BIN file, base address: 0x{kwargs.get('base_address', 0):08X}")
 
             # 计算实际数据大小（HEX/ELF 文件大小 ≠ 数据大小）
             data_segments = self._extract_file_data(session, file_path, ext)
@@ -1864,7 +1865,7 @@ class PyOCDBackend(BackendInterface):
             verify_ok = True
             verify_ms = 0
             if verify:
-                event_manager.log("info", "Verifying...")
+                _log_flash("info", "Verifying...")
                 event_manager.emit("flash.progress", {
                     "phase": "verify", "current": 0, "total": actual_data_size, "percent": 0,
                 })
@@ -1872,7 +1873,7 @@ class PyOCDBackend(BackendInterface):
                 verify_ok = verify_result.success
                 verify_ms = verify_result.duration_ms
                 if not verify_ok:
-                    event_manager.log("error", f"Verify failed: {verify_result.error}")
+                    _log_flash("error", f"Verify failed: {verify_result.error}")
                     return FlashResult(
                         success=False,
                         error=f"Verify failed: {verify_result.error}",
@@ -1881,10 +1882,10 @@ class PyOCDBackend(BackendInterface):
                     )
 
             if reset:
-                event_manager.log("info", "Reset and run")
+                _log_flash("info", "Reset and run")
                 session.target.reset()
 
-            event_manager.log("info", f"Done in {duration}ms ({speed_kbps:.1f} KB/s)")
+            _log_flash("info", f"Done in {duration}ms ({speed_kbps:.1f} KB/s)")
 
             return FlashResult(
                 success=True,
@@ -1896,14 +1897,14 @@ class PyOCDBackend(BackendInterface):
             )
         except FlashOperationCancelled:
             canceled_ms = int((time.time() - start_time) * 1000)
-            event_manager.log("warning", f"Programming cancelled ({canceled_ms}ms)")
+            _log_flash("warning", f"Programming cancelled ({canceled_ms}ms)")
             return FlashResult(success=False, error="Operation cancelled by user", duration_ms=canceled_ms)
         except Exception as e:
             logger.exception("Programming failed")
             failed_ms = int((time.time() - start_time) * 1000)
             detail = os.path.basename(file_path) if file_path else "内存数据"
             error_text = self._flash_error("烧录", e, failed_ms, detail, probe_uid=probe_uid)
-            event_manager.log("error", error_text)
+            _log_flash("error", error_text)
             return FlashResult(
                 success=False,
                 error=error_text,
@@ -1946,7 +1947,7 @@ class PyOCDBackend(BackendInterface):
                 raw = b64mod.b64decode(data)
                 addr = base_address if base_address is not None else (session.target.memory_map.get_boot_memory().start if session.target.memory_map.get_boot_memory() else 0)
                 segments = [(addr, raw)]
-                event_manager.log("info", f"Verifying {len(raw)} bytes from memory data at 0x{addr:08X}...")
+                _log_flash("info", f"Verifying {len(raw)} bytes from memory data at 0x{addr:08X}...")
             except Exception as e:
                 return FlashResult(success=False, error=f"Failed to decode data: {e}")
         elif not file_path or not os.path.exists(file_path):
@@ -1956,7 +1957,7 @@ class PyOCDBackend(BackendInterface):
         try:
             if not segments:
                 ext = os.path.splitext(file_path)[1].lower()
-                event_manager.log("info", f"Verifying {ext} file...")
+                _log_flash("info", f"Verifying {ext} file...")
 
                 # 提取文件中的数据段 [(address, data_bytes), ...]（只读分析，不触碰目标状态）
                 segments = self._extract_file_data(session, file_path, ext, base_address)
@@ -1972,7 +1973,7 @@ class PyOCDBackend(BackendInterface):
                 try:
                     session.target.reset_and_halt()
                 except Exception as e:
-                    event_manager.log("warning",
+                    _log_flash("warning",
                                       f"Verify: reset_and_halt 失败，回退到 halt（可能读到旧数据）: {e}")
                     session.target.halt()
             else:
@@ -2011,7 +2012,7 @@ class PyOCDBackend(BackendInterface):
                         time.sleep(0.05)
                         retry_data = _read_chunk(addr, read_len)
                         if retry_data == file_chunk:
-                            event_manager.log(
+                            _log_flash(
                                 "warning",
                                 f"Verify: transient read mismatch at 0x{addr:08X}, re-read OK")
                             flash_data = retry_data
@@ -2021,7 +2022,7 @@ class PyOCDBackend(BackendInterface):
                             for i in range(read_len):
                                 if flash_data[i] != file_chunk[i]:
                                     mismatch_addr = addr + i
-                                    event_manager.log("error",
+                                    _log_flash("error",
                                         f"Verify failed at 0x{mismatch_addr:08X}: "
                                         f"expected 0x{file_chunk[i]:02X}, got 0x{flash_data[i]:02X}")
                                     break
@@ -2043,7 +2044,7 @@ class PyOCDBackend(BackendInterface):
                 "phase": "verify", "current": total_bytes, "total": total_bytes, "percent": 100,
             })
             duration = int((time.time() - start_time) * 1000)
-            event_manager.log("info", f"Verify OK ({total_bytes} bytes, {duration}ms)")
+            _log_flash("info", f"Verify OK ({total_bytes} bytes, {duration}ms)")
             return FlashResult(success=True, duration_ms=duration, bytes_verified=total_bytes)
         except FlashOperationCancelled:
             return FlashResult(success=False, error="Operation cancelled by user")
@@ -2052,7 +2053,7 @@ class PyOCDBackend(BackendInterface):
             failed_ms = int((time.time() - start_time) * 1000)
             detail = os.path.basename(file_path) if file_path else "内存数据"
             error_text = self._flash_error("校验", e, failed_ms, detail, probe_uid=probe_uid)
-            event_manager.log("error", error_text)
+            _log_flash("error", error_text)
             return FlashResult(success=False, error=error_text, duration_ms=failed_ms)
 
     def compare(self, probe_uid: str, file_path: str,
@@ -2089,7 +2090,7 @@ class PyOCDBackend(BackendInterface):
                 try:
                     session.target.reset_and_halt()
                 except Exception as e:
-                    event_manager.log("warning",
+                    _log_flash("warning",
                                       f"Compare: reset_and_halt 失败，回退到 halt: {e}")
                     session.target.halt()
             else:
@@ -2164,9 +2165,9 @@ class PyOCDBackend(BackendInterface):
             })
             equal = mismatch_count == 0 and compared >= total_bytes
             if equal:
-                event_manager.log("info", f"Compare OK ({compared} bytes, {duration}ms)")
+                _log_flash("info", f"Compare OK ({compared} bytes, {duration}ms)")
             else:
-                event_manager.log(
+                _log_flash(
                     "warning",
                     f"Compare found {mismatch_count} mismatch(es), first at "
                     f"0x{first_mismatch:08X}" if first_mismatch is not None else
@@ -2188,7 +2189,7 @@ class PyOCDBackend(BackendInterface):
             logger.exception("Compare failed")
             failed_ms = int((time.time() - start_time) * 1000)
             error_text = self._flash_error("对比", e, failed_ms, os.path.basename(file_path), probe_uid=probe_uid)
-            event_manager.log("error", error_text)
+            _log_flash("error", error_text)
             return {"success": False, "error": error_text, "duration_ms": failed_ms}
 
     def _extract_file_data(self, session, file_path: str, ext: str, base_address: int | None = None) -> list[tuple[int, bytes]]:
@@ -2330,7 +2331,7 @@ class PyOCDBackend(BackendInterface):
             if region and region.is_flash:
                 # Flash：使用 FlashLoader（自动处理擦除+编程）
                 from pyocd.flash.loader import FlashLoader
-                event_manager.log("info", f"Filling flash 0x{address:08X}..0x{address + size - 1:08X} with 0x{value:02X}")
+                _log_flash("info", f"Filling flash 0x{address:08X}..0x{address + size - 1:08X} with 0x{value:02X}")
 
                 # 填充范围必须落在单个 region 内；跨 region/越界交给 loader 会报
                 # 不直观的 ValueError，这里提前给出可执行的错误。
@@ -2367,10 +2368,10 @@ class PyOCDBackend(BackendInterface):
                 try:
                     session.target.reset_and_halt()
                 except Exception as e:
-                    event_manager.log("warning", f"Fill: 填充后复位失败（后续读取可能不准确）: {e}")
+                    _log_flash("warning", f"Fill: 填充后复位失败（后续读取可能不准确）: {e}")
             else:
                 # RAM：直接写入
-                event_manager.log("info", f"Filling RAM 0x{address:08X}..0x{address + size - 1:08X} with 0x{value:02X}")
+                _log_flash("info", f"Filling RAM 0x{address:08X}..0x{address + size - 1:08X} with 0x{value:02X}")
                 CHUNK_SIZE = 0x10000  # 64KB
                 for offset in range(0, size, CHUNK_SIZE):
                     chunk = data[offset:offset + CHUNK_SIZE]
@@ -2383,13 +2384,13 @@ class PyOCDBackend(BackendInterface):
                     })
 
             duration = int((time.time() - start_time) * 1000)
-            event_manager.log("info", f"Fill done in {duration}ms ({size / 1024:.1f} KB)")
+            _log_flash("info", f"Fill done in {duration}ms ({size / 1024:.1f} KB)")
             return FlashResult(success=True, bytes_written=size, duration_ms=duration)
         except Exception as e:
             logger.exception("Fill memory failed")
             failed_ms = int((time.time() - start_time) * 1000)
             error_text = self._flash_error("填充", e, failed_ms, probe_uid=probe_uid)
-            event_manager.log("error", error_text)
+            _log_flash("error", error_text)
             return FlashResult(success=False, error=error_text, duration_ms=failed_ms)
 
     def check_blank(
@@ -2456,7 +2457,7 @@ class PyOCDBackend(BackendInterface):
                 else:
                     check_total += region.length
 
-            event_manager.log("info", f"Check blank: {check_total} bytes, {len(regions_to_check)} region(s)")
+            _log_flash("info", f"Check blank: {check_total} bytes, {len(regions_to_check)} region(s)")
             event_manager.emit("flash.progress", {
                 "phase": "blank", "current": 0, "total": check_total, "percent": 0,
             })
@@ -2480,7 +2481,7 @@ class PyOCDBackend(BackendInterface):
                         event_manager.emit("flash.progress", {
                             "phase": "blank", "current": total_bytes, "total": check_total, "percent": 100,
                         })
-                        event_manager.log("warning", f"Check blank cancelled at {total_bytes} bytes")
+                        _log_flash("warning", f"Check blank cancelled at {total_bytes} bytes")
                         return {"success": False, "error": "Cancelled", "duration_ms": int((time.time() - start_time) * 1000)}
 
                     # block32 读取（比 block8 快 2-3 倍），非对齐地址/长度回退 block8
@@ -2540,10 +2541,10 @@ class PyOCDBackend(BackendInterface):
             })
 
             if is_blank:
-                event_manager.log("info", f"Check blank: PASSED ({total_bytes} bytes all 0xFF, {duration}ms)")
+                _log_flash("info", f"Check blank: PASSED ({total_bytes} bytes all 0xFF, {duration}ms)")
             else:
                 pct_scanned = round(scanned_bytes / check_total * 100, 1) if check_total > 0 else 100
-                event_manager.log("info", f"Check blank: FAILED (first non-blank at 0x{first_nonblank_addr:08X}, scanned {scanned_bytes}/{check_total} bytes ({pct_scanned}%), {duration}ms)")
+                _log_flash("info", f"Check blank: FAILED (first non-blank at 0x{first_nonblank_addr:08X}, scanned {scanned_bytes}/{check_total} bytes ({pct_scanned}%), {duration}ms)")
 
             return {
                 "success": True,
@@ -2557,7 +2558,7 @@ class PyOCDBackend(BackendInterface):
             }
         except Exception as e:
             logger.exception("Check blank failed")
-            event_manager.log("error", f"Check blank failed: {e}")
+            _log_flash("error", f"Check blank failed: {e}")
             return {"success": False, "error": str(e), "duration_ms": int((time.time() - start_time) * 1000)}
 
     def read_back(
@@ -2622,7 +2623,7 @@ class PyOCDBackend(BackendInterface):
                 base_addr = flash_regions[0].start
                 total_size = sum(r.length for r in flash_regions)
 
-                event_manager.log("info", f"Read back entire chip: {total_size} bytes, {len(flash_regions)} region(s)")
+                _log_flash("info", f"Read back entire chip: {total_size} bytes, {len(flash_regions)} region(s)")
                 event_manager.emit("flash.progress", {
                     "phase": "read", "current": 0, "total": total_size, "percent": 0,
                 })
@@ -2634,7 +2635,7 @@ class PyOCDBackend(BackendInterface):
                             event_manager.emit("flash.progress", {
                                 "phase": "read", "current": total_read, "total": total_size, "percent": 100,
                             })
-                            event_manager.log("warning", f"Read back cancelled at {total_read} bytes")
+                            _log_flash("warning", f"Read back cancelled at {total_read} bytes")
                             return {"success": False, "error": "Cancelled", "duration_ms": int((time.time() - start_time) * 1000)}
 
                         read_bytes = min(chunk_words * 4, region.length - offset)
@@ -2653,7 +2654,7 @@ class PyOCDBackend(BackendInterface):
                 base_addr = address
                 total_size = size
 
-                event_manager.log("info", f"Read back range: 0x{address:08X} ~ 0x{address + size:08X} ({size} bytes)")
+                _log_flash("info", f"Read back range: 0x{address:08X} ~ 0x{address + size:08X} ({size} bytes)")
                 event_manager.emit("flash.progress", {
                     "phase": "read", "current": 0, "total": total_size, "percent": 0,
                 })
@@ -2664,7 +2665,7 @@ class PyOCDBackend(BackendInterface):
                         event_manager.emit("flash.progress", {
                             "phase": "read", "current": total_read, "total": total_size, "percent": 100,
                         })
-                        event_manager.log("warning", f"Read back cancelled at {total_read} bytes")
+                        _log_flash("warning", f"Read back cancelled at {total_read} bytes")
                         return {"success": False, "error": "Cancelled", "duration_ms": int((time.time() - start_time) * 1000)}
 
                     read_bytes = min(chunk_words * 4, size - offset)
@@ -2690,7 +2691,7 @@ class PyOCDBackend(BackendInterface):
 
             duration = int((time.time() - start_time) * 1000)
             speed_kbps = (total_read / 1024) / (duration / 1000) if duration > 0 else 0
-            event_manager.log("info", f"Read back {total_read} bytes from 0x{base_addr:08X} ({duration}ms, {speed_kbps:.1f} KB/s)")
+            _log_flash("info", f"Read back {total_read} bytes from 0x{base_addr:08X} ({duration}ms, {speed_kbps:.1f} KB/s)")
             return {
                 "success": True,
                 "base64_data": base64.b64encode(bytes(all_data)).decode("ascii"),
@@ -2700,7 +2701,7 @@ class PyOCDBackend(BackendInterface):
             }
         except Exception as e:
             logger.exception("Read back failed")
-            event_manager.log("error", f"Read back failed: {e}")
+            _log_flash("error", f"Read back failed: {e}")
             return {"success": False, "error": str(e), "duration_ms": int((time.time() - start_time) * 1000)}
 
     def reset(self, probe_uid: str, reset_type: str = "hw", run: bool = True) -> bool:
@@ -2710,7 +2711,7 @@ class PyOCDBackend(BackendInterface):
             return False
 
         try:
-            event_manager.log("info", f"Reset ({reset_type}, {'run' if run else 'halt'})")
+            _log_flash("info", f"Reset ({reset_type}, {'run' if run else 'halt'})")
             if reset_type == "hw":
                 session.probe.reset()
             else:
@@ -2722,13 +2723,13 @@ class PyOCDBackend(BackendInterface):
                 # reset() / probe.reset() 后目标可能自动运行；--no-run 需保持 halt
                 session.target.halt()
 
-            event_manager.log("info", f"Reset done")
+            _log_flash("info", f"Reset done")
             # 广播设备复位：RTT/Monitor 等订阅者立即作废旧会话（代际号 +1），
             # 不再依赖轮询 DHCSR 去"发现"复位。
             probe_registry.reset(probe_uid, "debug")
             return True
         except Exception as e:
-            event_manager.log("error", f"Reset failed: {e}")
+            _log_flash("error", f"Reset failed: {e}")
             return False
 
     def read_memory(self, probe_uid: str, address: int, size: int) -> bytes:

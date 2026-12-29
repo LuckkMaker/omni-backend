@@ -36,7 +36,7 @@ class ProbeMonitor:
         try:
             added, removed = backend.detect_probe_changes()
             for probe in added:
-                event_manager.log("info", f"Probe detected: {probe.vendor} {probe.product} ({probe.uid[:16]})")
+                event_manager.log("info", f"Probe detected: {probe.vendor} {probe.product} ({probe.uid[:16]})", "system")
                 asyncio.run_coroutine_threadsafe(
                     self._emit_async("probe.added", probe.__dict__), self._loop
                 )
@@ -63,14 +63,14 @@ class ProbeMonitor:
                 added, removed = backend.detect_probe_changes()
 
                 for probe in added:
-                    event_manager.log("info", f"Probe connected: {probe.vendor} {probe.product} ({probe.uid[:16]})")
+                    event_manager.log("info", f"Probe connected: {probe.vendor} {probe.product} ({probe.uid[:16]})", "system")
                     if self._loop:
                         asyncio.run_coroutine_threadsafe(
                             self._emit_async("probe.added", probe.__dict__), self._loop
                         )
 
                 for uid in removed:
-                    event_manager.log("info", f"Probe disconnected: {uid[:16]}")
+                    event_manager.log("info", f"Probe disconnected: {uid[:16]}", "system")
                     # 探针生命周期收口：RTT/Monitor/Commander 的清理统一由
                     # probe_registry.teardown 执行，这里不再逐个模块手动调用。
                     try:

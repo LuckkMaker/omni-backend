@@ -84,7 +84,7 @@ async def _stop_rtt_for_flash(uid: str) -> bool:
     if not rtt_backend.is_running(uid):
         return False
     await asyncio.to_thread(rtt_backend.stop, uid, "flash")
-    event_manager.log("info", "RTT: 已在 Flash 操作前自动停止（Flash 算法需要独占 SWD）")
+    event_manager.log("info", "已在 Flash 操作前自动停止 RTT（Flash 算法需要独占 SWD）", "flash")
     return True
 
 

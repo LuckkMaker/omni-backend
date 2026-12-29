@@ -269,6 +269,7 @@ async def connect_probe(uid: str, req: ConnectRequest | None = None):
             event_manager.log(
                 "warning",
                 f"接管探针 {uid}：断开原持有后端（{_owner_label(owner)}）",
+                "system",
             )
             released = await asyncio.to_thread(backend_peers.disconnect_probe, owner.peer, uid)
             if not released:
@@ -283,6 +284,7 @@ async def connect_probe(uid: str, req: ConnectRequest | None = None):
             event_manager.log(
                 "warning",
                 f"接管探针 {uid}：终止无响应的后端进程（{_owner_label(owner)}）",
+                "system",
             )
             killed = await asyncio.to_thread(backend_peers.terminate_peer, owner.peer)
             if not killed:

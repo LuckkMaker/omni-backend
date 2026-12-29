@@ -13,6 +13,9 @@ from core.rtt_backend import rtt_backend
 from core.pyocd_backend import backend
 from core.events import event_manager
 
+def _log_rtt(level: str, message: str) -> None:
+    event_manager.log(level, message.removeprefix("RTT: "), "rtt")
+
 router = APIRouter()
 
 # RTT 启动超时（秒）。
@@ -41,7 +44,6 @@ RTT_SCAN_TIMEOUT = 25.0
 # 小于前端 rttService.deviceReset 的 axios timeout（20s），确保后端先返回明确的 408。
 RTT_DEVICE_RESET_TIMEOUT = 12.0
 
-
 class RttStartRequest(BaseModel):
     """RTT 启动请求"""
     address: Optional[int] = None     # 控制块搜索起始地址（hex），None 则自动检测
@@ -49,18 +51,15 @@ class RttStartRequest(BaseModel):
     up_channel: int = 0               # 监听的 up channel（target -> host）
     down_channel: int = 0             # 发送的 down channel（host -> target）
 
-
 class RttScanRequest(BaseModel):
     """控制块扫描请求（可选限定范围）"""
     address: Optional[int] = None     # 扫描起始地址，None 则遍历所有 RAM region
     size: Optional[int] = None        # 扫描范围，仅 address 给定时生效
 
-
 class RttSendRequest(BaseModel):
     """RTT 发送数据请求"""
     data: str                         # base64 编码的原始字节数据
     channel: Optional[int] = None     # down channel 索引，None 则用启动时选中的
-
 
 class RttSendTextRequest(BaseModel):
     """RTT 发送文本请求"""
@@ -68,11 +67,9 @@ class RttSendTextRequest(BaseModel):
     channel: Optional[int] = None
     append_newline: bool = True       # 是否追加换行符
 
-
 class RttDeviceResetRequest(BaseModel):
     """RTT 设备复位请求"""
     run: bool = True                   # reset 后是否自动运行
-
 
 @router.get("/probes/{uid}/rtt/status")
 def rtt_status(uid: str):
@@ -82,7 +79,6 @@ def rtt_status(uid: str):
         "connected": backend.is_connected(uid),
         "capture": rtt_backend.get_capture_stats(uid),
     }
-
 
 @router.post("/probes/{uid}/rtt/start")
 async def rtt_start(uid: str, req: RttStartRequest):
@@ -115,7 +111,7 @@ async def rtt_start(uid: str, req: RttStartRequest):
                "请断开并重新连接仿真器后重试")
         if cancelled:
             msg += "；已取消后台仍在进行的启动"
-        event_manager.log("error", f"RTT: {msg}")
+        _log_rtt("error", f"RTT: {msg}")
         event_manager.emit("rtt.error", {"uid": uid, "error": msg})
         raise HTTPException(status_code=408, detail=msg)
 
@@ -151,7 +147,7 @@ async def rtt_scan(uid: str, req: Optional[RttScanRequest] = None):
         msg = (f"RTT 控制块扫描超时（{int(RTT_SCAN_TIMEOUT)}秒）。"
                "可能是外部工具占用调试接口或 session 状态异常，"
                "请断开并重新连接仿真器后重试")
-        event_manager.log("error", f"RTT: {msg}")
+        _log_rtt("error", f"RTT: {msg}")
         raise HTTPException(status_code=408, detail=msg)
 
     if not result["success"]:
@@ -190,7 +186,7 @@ async def rtt_attach(uid: str, req: RttStartRequest):
             msg = (f"RTT 控制块扫描超时（{int(RTT_SCAN_TIMEOUT)}秒）。"
                    "可能是外部工具占用调试接口或 session 状态异常，"
                    "请断开并重新连接仿真器后重试")
-            event_manager.log("error", f"RTT: {msg}")
+            _log_rtt("error", f"RTT: {msg}")
             return {"success": False, "started": False, "error_code": "timeout",
                     "error": msg}
         if not scan.get("success"):
@@ -224,7 +220,7 @@ async def rtt_attach(uid: str, req: RttStartRequest):
                "请断开并重新连接仿真器后重试")
         if cancelled:
             msg += "；已取消后台仍在进行的启动"
-        event_manager.log("error", f"RTT: {msg}")
+        _log_rtt("error", f"RTT: {msg}")
         event_manager.emit("rtt.error", {"uid": uid, "error": msg})
         return {"success": False, "started": False, "error_code": "timeout",
                 "error": msg}
@@ -348,7 +344,7 @@ async def rtt_device_reset(uid: str, req: RttDeviceResetRequest):
         msg = (f"RTT 复位超时（{int(RTT_DEVICE_RESET_TIMEOUT)}秒）。"
                "可能是外部工具占用调试接口或 session 状态异常，"
                "请断开并重新连接仿真器后重试")
-        event_manager.log("error", f"RTT: {msg}")
+        _log_rtt("error", f"RTT: {msg}")
         raise HTTPException(status_code=408, detail=msg)
 
     if not result["success"]:

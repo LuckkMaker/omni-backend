@@ -16,7 +16,11 @@ from typing import Optional
 
 from core.pyocd_backend import backend, is_link_fault, link_fault_hint
 from core.events import event_manager
+
 from core.command_examples import COMMAND_EXAMPLES
+
+def _log_commander(level: str, message: str) -> None:
+    event_manager.log(level, message.removeprefix("Commander: "), "commander")
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +32,6 @@ OFFLINE_COMMANDS = {'list', 'help', 'exit', 'quit', '!'}
 # 上一条命令若因目标失联/探针挂死永不返回，会一直持有该锁；不设超时的话，
 # 后续所有 halt/step/regs 请求都会永远排队（实机报告 P1-2）。
 COMMAND_LOCK_TIMEOUT = 15.0
-
 
 class CommanderBackend:
     """Commander 命令执行后端
@@ -351,7 +354,7 @@ class CommanderBackend:
             msg = (f"上一个调试操作在 {int(COMMAND_LOCK_TIMEOUT)} 秒内仍未结束（可能已挂起）。"
                    "请断开并重新连接探针；若后端仍无响应，执行 `omni backend stop` 后重启。")
             logger.warning(f"Commander lock timeout for {uid[:16]}: {msg}")
-            event_manager.log("warning", f"Commander: {msg}")
+            _log_commander("warning", f"Commander: {msg}")
             return {"success": False, "output": "", "error": msg, "command": command}
         try:
             return self._execute_locked(uid, command, is_offline_cmd)
