@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from core.commander_backend import esp_commander_backend
 from core.esp_backend import EspError, esp_backend
 from core.jtag_backend import jtag_backend
 
@@ -99,6 +102,10 @@ class EspDebugBpToggleRequest(BaseModel):
 
 class EspDebugNameRequest(BaseModel):
     name: str
+
+
+class EspCommanderExecRequest(BaseModel):
+    command: str
 
 
 def _call(fn, *args, **kwargs):
@@ -316,3 +323,23 @@ async def debug_mem_read_esp(uid: str, address: int, size: int = 64, width: int 
 @router.post("/esp/{uid}/debug/mem")
 async def debug_mem_write_esp(uid: str, req: EspDebugMemWriteRequest):
     return _call(jtag_backend.debug_mem_write, uid, req.address, req.width, req.data)
+
+
+# ── Commander adapter (ARM-compatible command/result shape) ──────────────
+
+@router.get("/esp/commander/commands")
+async def esp_commander_commands():
+    """Command catalog without a connected device (used while disconnected)."""
+    return {"commands": esp_commander_backend.get_commands()}
+
+
+@router.get("/esp/{uid}/commander/commands")
+async def esp_commander_commands_for(uid: str):
+    commands = await asyncio.to_thread(esp_commander_backend.get_commands, uid)
+    return {"commands": commands}
+
+
+@router.post("/esp/{uid}/commander/exec")
+async def esp_commander_exec(uid: str, req: EspCommanderExecRequest):
+    """Execute one allow-listed ESP Commander command and return plain text output."""
+    return await asyncio.to_thread(esp_commander_backend.execute, uid, req.command)

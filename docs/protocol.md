@@ -299,4 +299,17 @@ protocol 仍为 1：
 - `POST /api/esp/{uid}/debug/reset {"mode":"run"}` 也用 reset halt → 断点保留/补齐 → resume，
   避免 OpenOCD reset 清掉断点；`mode:"halt"` 复位后同样补齐被清掉的启用断点。
 - `DELETE /api/esp/{uid}/debug/session` 语义不变（幂等，优雅关闭会话并释放目标租约）；
+
+## 11. ESP Commander 适配层（esp 0.5.0，protocol 1）
+
+`esp` 0.5.0 为现有 `/commander` 页面新增只增不改的 Commander 路由（protocol 仍为 1）：
+
+- `GET /api/esp/commander/commands`（未连接时目录）
+- `GET /api/esp/{uid}/commander/commands`
+  - 返回 `{commands: CommandInfo[]}`，结构与 link 的 `/api/probes/{uid}/commander/commands` 相同。
+  - 命令以 OpenOCD 原生命令为 canonical（`halt`/`resume`/`step`/`reset`/`reg`/`mdw`/`mww`/`bp`/`rbp`），适配层提供 `status`/`stop`/`help`，GDB-backed 扩展为 `disasm`/`stack`/`locals`/`elf load|info`；`monitor`/`mon` 前缀和语义等价的 GDB 别名见目录 `aliases`。
+- `POST /api/esp/{uid}/commander/exec`
+  - 请求 `{command: string}`；返回 `{success, output, error, command}`（与 link Commander 结果结构相同）。
+  - 命令级错误以 HTTP 200 + `success:false` 返回并保留后端错误原文；仅允许服务端注册表/白名单命令，不开放任意 OpenOCD Tcl 透传。
+- 对应调试能力通过 `GET /api/esp/channels` 的 `usb-jtag` transport capabilities 暴露（新增 `debug.step`/`debug.bp`/`debug.elf`/`debug.source`/`debug.stack`/`debug.locals`/`debug.disasm`/`debug.functions`/`debug.callgraph`/`debug.eval`）；无硬件时仅目录路由可用，`exec` 的连接/租约错误按原 debug API 语义返回。
   CLI `omni debug stop [--run]` 消费该接口，默认不改变目标当前状态。

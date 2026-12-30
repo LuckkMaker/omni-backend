@@ -31,6 +31,9 @@ JTAG_FLASH_CAPABILITIES = ["flash.program", "reset"]
 JTAG_DEBUG_CAPABILITIES = [
     "debug.status", "debug.halt", "debug.run", "debug.reset",
     "debug.regs", "debug.mem",
+    "debug.step", "debug.bp", "debug.elf", "debug.source",
+    "debug.stack", "debug.locals", "debug.disasm",
+    "debug.functions", "debug.callgraph", "debug.eval",
 ]
 JTAG_CAPABILITIES = JTAG_FLASH_CAPABILITIES + JTAG_DEBUG_CAPABILITIES
 

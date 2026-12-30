@@ -45,6 +45,7 @@ HIDDEN_IMPORTS = [
     "uvicorn.lifespan.off",
     "api.esp",
     "api.system",
+    "core.commander_backend",
     "core.esp_backend",
     "core.jtag_backend",
     "core.openocd_runner",
