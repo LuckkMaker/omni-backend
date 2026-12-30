@@ -9,6 +9,7 @@
 - 协议唯一来源：`docs/protocol.md`
 - 后端迁出/拆分历史：`docs/migration.md`（历史资料，可能已落后于当前代码）
 - 增量重构方法：`.agents/skills/incremental-refactor-coaching/SKILL.md`
+- Git 流程：`.agents/skills/git-workflow/SKILL.md`（`main` 只接受 PR；新工作从最新 `main` 创建 feature 分支，`dev` 已废弃）
 
 ## 1. 四个服务与不可破坏的边界
 
