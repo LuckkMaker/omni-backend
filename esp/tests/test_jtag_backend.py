@@ -71,6 +71,7 @@ class _FakeSession:
         self.events = events
         self.stopped = False
         self.sessions = []
+        self.breakpoints = {}
 
     def start(self):
         self.events.append("start")
@@ -115,18 +116,23 @@ class _FakeSession:
 
     def add_breakpoint(self, address, length=2, hardware=True):
         self.events.append(("bp_add", address, length, hardware))
+        self.breakpoints[int(address)] = (int(length), bool(hardware))
         return {"success": True, "address": address, "length": length, "hardware": hardware}
 
     def list_breakpoints(self):
-        return {"success": True, "breakpoints": [{"address": 0x40374B3F, "length": 2,
-                                                  "hardware": True}]}
+        return {"success": True,
+                "breakpoints": [{"address": address, "length": length,
+                                 "hardware": hardware}
+                                for address, (length, hardware) in self.breakpoints.items()]}
 
     def remove_breakpoint(self, address):
         self.events.append(("bp_remove", address))
+        self.breakpoints.pop(int(address), None)
         return {"success": True, "address": address}
 
     def clear_breakpoints(self):
         self.events.append("bp_clear")
+        self.breakpoints.clear()
         return {"success": True}
 
 
@@ -543,6 +549,41 @@ class JtagBackendTest(unittest.TestCase):
         self.backend.debug_status(uid)
         after = self.events.count(("bp_add", 0x40374B3F, 2, True))
         self.assertEqual(before, after)
+
+    def test_breakpoint_config_snapshot_keeps_disabled_and_source(self):
+        uid = CHANNEL["uid"]
+        address = 0x403759E2
+        self.backend._resolve_source_path = mock.MagicMock(return_value="D:/x/main.c")
+        self.backend._gdb = mock.MagicMock(
+            return_value='Line 53 of "D:/x/main.c" starts at address 0x403759e2 <main+58>.'
+        )
+        self.backend.debug_bp_add_source(uid, "main.c", 53, 2)
+        listed = self.backend.debug_bp_list(uid)
+        self.assertEqual(listed["breakpoints"][0]["address"], address)
+        configured = listed["configured_breakpoints"]
+        self.assertEqual(len(configured), 1)
+        self.assertEqual(configured[0]["address"], address)
+        self.assertTrue(configured[0]["enabled"])
+        self.assertTrue(configured[0]["active"])
+        self.assertEqual(configured[0]["source"], {"file": "main.c", "line": 53})
+
+        self.backend.debug_bp_set_enabled(uid, address, False)
+        listed = self.backend.debug_bp_list(uid)
+        self.assertEqual(listed["breakpoints"], [])
+        configured = listed["configured_breakpoints"][0]
+        self.assertFalse(configured["enabled"])
+        self.assertFalse(configured["active"])
+        self.assertEqual(configured["source"], {"file": "main.c", "line": 53})
+
+        self.backend.debug_bp_set_enabled(uid, address, True)
+        listed = self.backend.debug_bp_list(uid)
+        self.assertEqual(listed["breakpoints"][0]["address"], address)
+        configured = listed["configured_breakpoints"][0]
+        self.assertTrue(configured["enabled"])
+        self.assertTrue(configured["active"])
+
+        self.backend.debug_bp_remove(uid, address)
+        self.assertEqual(self.backend.debug_bp_list(uid)["configured_breakpoints"], [])
 
     def test_channel_descriptor_advertises_transports(self):
         with mock.patch("core.esp_backend._openocd.availability",
