@@ -648,21 +648,25 @@ def import_pack(pack_path: str, selected_parts: Optional[list[str]] = None) -> d
         # 仍会留在 device list 中，与 pack list 的 device_count 不一致。
         selected_part_numbers = {d["part_number"] for d in devices}
         try:
-            for existing in database.list_devices():
+            stale = [
+                existing["part_number"]
+                for existing in database.list_devices()
                 if (
                     existing.get("source") == "pack"
                     and existing.get("pack") == pack_info["name"]
                     and existing.get("part_number") not in selected_part_numbers
-                ):
-                    database.delete_device(existing["part_number"])
+                )
+            ]
+            if stale:
+                database.delete_devices(stale)
         except Exception as e:
             _LOG.warning("Failed to prune old devices for pack %s: %s",
                          pack_info["name"], e)
 
-        # 写入 XML 设备目录
+        # 写入 XML 设备目录（批量写一次，避免逐台 upsert 反复重写整份用户库）
         for dev in devices:
             dev["pack"] = pack_info["name"]
-            database.upsert_device(dev)
+        database.upsert_devices(devices)
 
         # 更新安装清单
         manifest = load_manifest()

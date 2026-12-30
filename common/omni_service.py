@@ -1,13 +1,13 @@
 """OMNI 后端共享基础设施。
 
-只放两个后端（``link`` / ``bus``）真正共享的最小集：
+只放后端服务真正共享的最小集：
 
 - 状态目录与登记表（``backend.json``）的读写；
 - ``/api/health`` 的公共字段；
 - ``/api/system/shutdown`` 优雅关停（含看门狗）。
 
-**两个服务互不 import**，只允许各自 import 本模块；本模块不 import ``link``/``bus``
-的任何代码，也不引入 Electron/Node 相关依赖。
+各服务互不 import，只允许各自 import 本模块；本模块不 import 任何服务的代码，
+也不引入 Electron/Node 相关依赖。
 """
 
 # 注意：本模块**不能**启用 ``from __future__ import annotations``。
@@ -17,6 +17,7 @@
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -27,11 +28,13 @@ logger = logging.getLogger("omni.service")
 REGISTRY_FILENAME = "backend.json"
 
 #: 服务名 → (状态目录环境变量, 默认目录名)
-#: link 沿用历史变量 ``OMNI_STATE_DIR`` / ``omni-link``（CLI 与 Electron 已按此实现），
-#: bus 用独立变量与目录，避免两个服务的登记表互相覆盖。
+#: link 沿用历史变量 ``OMNI_STATE_DIR`` / ``omni-link``（CLI 与 Electron 已按此实现）；
+#: 其余服务各自使用独立变量与目录，避免登记表互相覆盖。
 SERVICE_ENV: dict[str, tuple[str, str]] = {
     "link": ("OMNI_STATE_DIR", "omni-link"),
     "bus": ("OMNI_BUS_STATE_DIR", "omni-bus"),
+    "esp": ("OMNI_ESP_STATE_DIR", "omni-esp"),
+    "motor": ("OMNI_MOTOR_STATE_DIR", "omni-motor"),
 }
 
 
@@ -75,6 +78,59 @@ def registry_path(service: str) -> str:
     return os.path.join(_service_state_dir(service), REGISTRY_FILENAME)
 
 
+def _version_tuple(text) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in str(text or "").split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _newer_runtime_exists(path: str, service: str, version: str) -> bool:
+    """Return True when the registry already points at a live, newer same-service backend.
+
+    Older app bundles can start after a newer one (old OMNI Bus vs new OMNI Link).
+    Letting the older process publish would silently redirect CLI/shared clients to
+    the older backend. Only skip when the existing backend actually answers health
+    with matching pid/service/version, so a stale registry file cannot block startup.
+    """
+    import urllib.request
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            existing = json.load(f)
+    except Exception:
+        return False
+    if existing.get("service") != service:
+        return False
+    if _version_tuple(existing.get("version")) <= _version_tuple(version):
+        return False
+    # No version at all means "unknown", not "newer".
+    if not str(existing.get("version") or "").strip():
+        return False
+    host = existing.get("host") or "127.0.0.1"
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1"
+    port = existing.get("port")
+    try:
+        url = f"http://{host}:{int(port)}/api/health"
+        with urllib.request.urlopen(url, timeout=0.4) as resp:
+            info = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:
+        return False
+    return (
+        isinstance(info, dict)
+        and info.get("status") == "ok"
+        and info.get("service") == service
+        and info.get("pid") == existing.get("pid")
+        and str(info.get("version") or "") == str(existing.get("version") or "")
+    )
+
+
 def publish_runtime(
     service: str, version: str, protocol: int, host: str, port: int
 ) -> None:
@@ -82,8 +138,16 @@ def publish_runtime(
 
     原子写（临时文件 + ``os.replace``）：调用方可能在任意时刻读到该文件，
     不能让它看到半截 JSON。写失败只记日志，不影响服务启动。
+
+    同服务已有**更新的健康实例**时不覆盖它的登记（防止旧应用启动的旧后端把
+    CLI/共享客户端引到旧版本）；同版本或更新版本则照常接管登记表。
     """
     path = registry_path(service)
+    if _newer_runtime_exists(path, service, version):
+        logger.warning(
+            "保留正在运行的更新版本后端登记（service=%s，本进程=%s）", service, version
+        )
+        return
     data = {
         "service": service,
         "pid": os.getpid(),
@@ -91,6 +155,7 @@ def publish_runtime(
         "port": int(port),
         "version": version,
         "protocol": int(protocol),
+        "executable": sys.executable,
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
     try:
@@ -188,3 +253,47 @@ def install_shutdown(app, service: str, grace_s: float = 10.0) -> None:
 
     # 供测试/诊断确认关停宽限期
     app.state.shutdown_grace_s = grace_s
+    install_owner_watchdog(service)
+
+
+def install_owner_watchdog(service: str) -> None:
+    """Exit when the owning Electron/CLI process (OMNI_OWNER_PID) disappears."""
+    raw = os.environ.get("OMNI_OWNER_PID", "").strip()
+    if not raw.isdigit():
+        return
+    owner_pid = int(raw)
+    if owner_pid <= 0 or owner_pid == os.getpid():
+        return
+
+    def _owner_alive(pid: int) -> bool:
+        if os.name == "nt":
+            try:
+                import ctypes
+                kernel32 = ctypes.windll.kernel32
+                handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+                if not handle:
+                    return False
+                try:
+                    code = ctypes.c_ulong()
+                    if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                        return False
+                    return code.value == 259  # STILL_ACTIVE
+                finally:
+                    kernel32.CloseHandle(handle)
+            except Exception:
+                return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def _watch() -> None:
+        while True:
+            time.sleep(2.0)
+            if not _owner_alive(owner_pid):
+                logger.warning("owner process %s exited; stopping %s backend", owner_pid, service)
+                unpublish_runtime(service)
+                os._exit(0)
+
+    threading.Thread(target=_watch, name=f"{service}-owner-watchdog", daemon=True).start()

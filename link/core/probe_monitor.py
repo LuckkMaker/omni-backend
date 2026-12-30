@@ -36,7 +36,7 @@ class ProbeMonitor:
         try:
             added, removed = backend.detect_probe_changes()
             for probe in added:
-                event_manager.log("info", f"Probe detected: {probe.vendor} {probe.product} ({probe.uid[:16]})")
+                event_manager.log("info", f"Probe detected: {probe.vendor} {probe.product} ({probe.uid[:16]})", "system")
                 asyncio.run_coroutine_threadsafe(
                     self._emit_async("probe.added", probe.__dict__), self._loop
                 )
@@ -45,7 +45,8 @@ class ProbeMonitor:
 
         self._thread = threading.Thread(target=self._poll_loop, daemon=True, name="probe-monitor")
         self._thread.start()
-        logger.info("Probe monitor started (interval=%.1fs)", self._interval)
+        logger.info("Probe monitor started (interval=%.1fs, health=dp-idr/retry, backend=%s)",
+                    self._interval, id(backend))
 
     def stop(self):
         """停止监控"""
@@ -62,31 +63,19 @@ class ProbeMonitor:
                 added, removed = backend.detect_probe_changes()
 
                 for probe in added:
-                    event_manager.log("info", f"Probe connected: {probe.vendor} {probe.product} ({probe.uid[:16]})")
+                    event_manager.log("info", f"Probe connected: {probe.vendor} {probe.product} ({probe.uid[:16]})", "system")
                     if self._loop:
                         asyncio.run_coroutine_threadsafe(
                             self._emit_async("probe.added", probe.__dict__), self._loop
                         )
 
                 for uid in removed:
-                    event_manager.log("info", f"Probe disconnected: {uid[:16]}")
-                    # 清理 RTT 会话（避免轮询线程访问已失效的 session）
+                    event_manager.log("info", f"Probe disconnected: {uid[:16]}", "system")
+                    # 探针生命周期收口：RTT/Monitor/Commander 的清理统一由
+                    # probe_registry.teardown 执行，这里不再逐个模块手动调用。
                     try:
-                        from core.rtt_backend import rtt_backend
-                        if rtt_backend.is_running(uid):
-                            rtt_backend.stop(uid)
-                    except Exception:
-                        pass
-                    # 清理 Monitor 会话（采样线程、ELF、变量列表）
-                    try:
-                        from core.monitor_backend import monitor_backend
-                        monitor_backend.on_probe_disconnected(uid)
-                    except Exception:
-                        pass
-                    # 清理 Commander 会话
-                    try:
-                        from core.commander_backend import commander_backend
-                        commander_backend.reset_context(uid)
+                        from core.probe_registry import probe_registry
+                        probe_registry.teardown(uid, "probe_removed")
                     except Exception:
                         pass
                     # 自动断开已消失探针的会话

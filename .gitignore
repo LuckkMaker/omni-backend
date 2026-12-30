@@ -56,3 +56,8 @@ Desktop.ini
 # 两者都在 link/data/ 下（开发态默认数据目录），随首次启动自动生成。
 link/data/.omnilink_migrated
 link/data/user-devices.xml
+
+# ── Windows driver build outputs ────────────────────────────
+drivers/windows/*/obj/
+drivers/windows/*/out/
+*.pdb

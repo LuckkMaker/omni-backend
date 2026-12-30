@@ -48,6 +48,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVICE_STATE_ENV = {
     "link": "OMNI_STATE_DIR",
     "bus": "OMNI_BUS_STATE_DIR",
+    "motor": "OMNI_MOTOR_STATE_DIR",
+    "esp": "OMNI_ESP_STATE_DIR",
 }
 
 # 与 omni-cli / Electron 约定的握手与关停宽限

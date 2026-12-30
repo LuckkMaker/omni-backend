@@ -31,6 +31,9 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent          # <repo>/link
 REPO_ROOT = BACKEND_DIR.parent                          # <repo>
 COMMON_DIR = REPO_ROOT / "common"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from common.backend_manifest import write_build_manifest  # noqa: E402
 
 ENTRY_SCRIPT = BACKEND_DIR / "server.py"
 APP_NAME = "omni-link-backend"
@@ -119,21 +122,6 @@ HIDDEN_IMPORTS = [
     "core.database",
     "core.map_parser",
     "core.command_examples",
-    # OMNI Tool（多功能调试工具）后端模块
-    "omni_tools",
-    "omni_tools.router",
-    "omni_tools.session",
-    "omni_tools.device_finder",
-    "omni_tools.protocol.serial_link",
-    "omni_tools.protocol.modbus_rtu",
-    "omni_tools.protocol.boot_iap",
-    "omni_tools.protocol.app_cmd",
-    # pyserial（OMNI Tool 串口底座，serialwin32 为运行时动态导入，需显式声明）
-    "serial",
-    "serial.tools",
-    "serial.tools.list_ports",
-    "serial.tools.list_ports_windows",
-    "serial.serialwin32",
     # ELF 解析依赖
     "elftools.elf.elffile",
     "elftools.elf.sections",
@@ -385,6 +373,7 @@ def build(python_exe: str):
         if internal_dir.exists():
             total_size = sum(f.stat().st_size for f in internal_dir.rglob("*") if f.is_file())
             log(f"Total package size: {total_size / (1024 * 1024):.1f} MB")
+        write_build_manifest("link", exe_path, REPO_ROOT)
     else:
         log(f"ERROR: Expected output not found at {exe_path}")
         sys.exit(1)

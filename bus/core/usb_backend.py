@@ -47,9 +47,13 @@ from core.usb_pcap import (
 
 DEFAULT_RING_SIZE = 50_000
 DEFAULT_SNAPLEN = 65535
+#: 列表接口随行返回的 payload 预览字节数（详情仍按需回读 spool）
+PREVIEW_BYTES = 64
 SPOOL_KEEP_FILES = 20
 ENV_CACHE_SECONDS = 5.0
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+#: USBPcapCMD ``--devices`` 的参数形状：逗号分隔的设备地址
+_DEVICES_RE = re.compile(r"\d{1,3}(,\d{1,3})*")
 
 
 # ── 小工具 ────────────────────────────────────────────────
@@ -213,7 +217,7 @@ _USBPCAP_ID_RE = re.compile(r"USBPcap(\d+)", re.IGNORECASE)
 
 @dataclass(slots=True)
 class TransferRecord:
-    """ring 中保存的紧凑传输记录（payload 不常驻内存）"""
+    """ring 中保存的紧凑传输记录（payload 只留前 PREVIEW_BYTES 字节预览）"""
 
     id: int
     ts: float
@@ -231,11 +235,13 @@ class TransferRecord:
     partial: bool
     setup: bytes | None
     records: tuple[RecordRef, ...]
+    preview: bytes = b""
 
-    def to_row(self) -> dict[str, Any]:
+    def to_row(self, delta_us: int | None = None) -> dict[str, Any]:
         return {
             "id": self.id,
             "ts": self.ts,
+            "deltaUs": delta_us,
             "durationUs": self.duration_us,
             "bus": self.bus,
             "device": self.device,
@@ -252,6 +258,9 @@ class TransferRecord:
             "classHint": self.class_hint,
             "summary": self.summary,
             "partial": self.partial,
+            "dataHex": self.preview.hex(" ").upper(),
+            "dataTruncated": self.length > len(self.preview),
+            "setupHex": self.setup.hex(" ").upper() if self.setup else "",
         }
 
 
@@ -297,6 +306,8 @@ class UsbCaptureManager:
             "startedAt": None,
             "capturePath": None,
             "lastError": None,
+            # 离线解析进度 {processed, total, percent}；实时捕获时为 None
+            "progress": None,
         }
 
     # ── 基础状态 ──────────────────────────────────────────
@@ -482,6 +493,32 @@ class UsbCaptureManager:
         if not device_id:
             return {"success": False, "code": "capture_start_failed", "error": "未选择 USB 设备"}
 
+        # 参数先校验：这类错误与权限/安装状态无关，先报参数问题更容易定位。
+        bufferlen = options.get("bufferlen")
+        if bufferlen is not None:
+            try:
+                bufferlen = int(bufferlen)
+            except (TypeError, ValueError):
+                return {
+                    "success": False,
+                    "code": "invalid_bufferlen",
+                    "error": f"bufferlen 必须是整数：{options.get('bufferlen')!r}",
+                }
+            if not (4096 <= bufferlen <= 134217728):
+                return {
+                    "success": False,
+                    "code": "invalid_bufferlen",
+                    "error": f"bufferlen 超出范围（4096..134217728）：{bufferlen}",
+                }
+
+        devices = (options.get("devices") or "").strip()
+        if devices and not _DEVICES_RE.fullmatch(devices):
+            return {
+                "success": False,
+                "code": "invalid_devices",
+                "error": f"--devices 需要逗号分隔的设备地址（如 1,2,3）：{devices}",
+            }
+
         with self._lock:
             if (self._thread and self._thread.is_alive()) or (
                 self._proc and self._proc.poll() is None
@@ -500,15 +537,14 @@ class UsbCaptureManager:
                 "error": "未找到 USBPcapCMD.exe，请先安装 USBPcap",
             }
 
+        # 不再预先拒绝非管理员：实测 USBPcap 1.5.4 在普通用户下也能打开 root hub
+        # 并抓到完整枚举（2026-11-26，Windows 11 26100）。真正的权限错误在
+        # USBPcapCMD 启动后由 stderr 反馈，这里只记录提示。
         if not is_elevated():
-            return {
-                "success": False,
-                "code": "not_elevated",
-                "error": (
-                    "USB 抓包需要管理员权限。请点击“管理员重启”，"
-                    "或右键 OMNI Bus 选择“以管理员身份运行”后重试。"
-                ),
-            }
+            self._log(
+                "warning",
+                "USB: 当前进程非管理员；多数机器仍可抓包，若 USBPcap 报拒绝请以管理员重启",
+            )
 
         stale_pid = self._clear_stale_capture()
         if stale_pid is not None:
@@ -522,6 +558,7 @@ class UsbCaptureManager:
             }
 
         snaplen = options.get("snaplen") or DEFAULT_SNAPLEN
+
         # -A: 抓取 root hub 上所有已连接设备；--inject-descriptors: 把已连接
         # 设备的描述符注入抓包。旧版本不支持时自动降级。
         cmd = [path, "-d", device_id, "-o", "-"]
@@ -531,6 +568,10 @@ class UsbCaptureManager:
             cmd.append("--inject-descriptors")
         if snaplen:
             cmd += ["-s", str(int(snaplen))]
+        if bufferlen is not None and self._has_option(path, "--bufferlen"):
+            cmd += ["-b", str(bufferlen)]
+        if devices and self._has_option(path, "--devices"):
+            cmd += ["--devices", devices]
 
         spool_path = self._new_spool_path()
         try:
@@ -586,6 +627,7 @@ class UsbCaptureManager:
                     "startedAt": datetime.now().isoformat(timespec="seconds"),
                     "capturePath": spool_path,
                     "lastError": None,
+                    "progress": None,
                 }
             )
 
@@ -793,9 +835,15 @@ class UsbCaptureManager:
 
             if error:
                 hint = self._error_hint(error)
+                low = error.lower()
+                code = (
+                    "not_elevated"
+                    if ("access" in low or "denied" in low or "管理员" in error)
+                    else "capture_process_exited"
+                )
                 self._safe_emit(
                     "usb.capture.error",
-                    {"code": "capture_process_exited", "message": error, "hint": hint},
+                    {"code": code, "message": error, "hint": hint},
                 )
                 self._log("error", f"USB: {error}")
             else:
@@ -857,6 +905,7 @@ class UsbCaptureManager:
                 partial=transfer.partial,
                 setup=transfer.setup,
                 records=transfer.records,
+                preview=transfer.data[:PREVIEW_BYTES],
             )
             if len(self._rows) == self._rows.maxlen:
                 evicted = self._rows[0]
@@ -1002,6 +1051,7 @@ class UsbCaptureManager:
                     "startedAt": datetime.now().isoformat(timespec="seconds"),
                     "capturePath": str(source),
                     "lastError": None,
+                    "progress": {"processed": 0, "total": total, "percent": 0.0},
                 }
             )
         self._emit_status()
@@ -1046,12 +1096,19 @@ class UsbCaptureManager:
                     if now - last_progress >= 0.2:
                         last_progress = now
                         processed = reader.total_bytes
+                        percent = round(min(100.0, processed * 100.0 / total), 1)
+                        with self._lock:
+                            self._status["progress"] = {
+                                "processed": processed,
+                                "total": total,
+                                "percent": percent,
+                            }
                         self._safe_emit(
                             "usb.open.progress",
                             {
                                 "processed": processed,
                                 "total": total,
-                                "percent": round(min(100.0, processed * 100.0 / total), 1),
+                                "percent": percent,
                             },
                         )
             if batch:
@@ -1067,6 +1124,7 @@ class UsbCaptureManager:
             with self._lock:
                 self._totals["unmatched"] += unmatched
                 self._status["loading"] = False
+                self._status["progress"] = None
                 if error:
                     self._status["lastError"] = error
             if error:
@@ -1096,9 +1154,29 @@ class UsbCaptureManager:
         filters = filters or {}
         with self._lock:
             rows = list(self._rows)
+            next_id = self._next_transfer_id
+            vid = filters.get("vid")
+            pid = filters.get("pid")
+            if vid or pid:
+                allowed = self._collector.device_addresses(vid=vid, pid=pid)
+                rows = [
+                    row for row in rows if (row.bus, row.device) in allowed
+                ]
 
         matched = [row for row in rows if self._matches(row, filters)]
         total = len(matched)
+
+        # 「与上一阶段的间隔」：上一笔结束 → 本笔开始的空档（µs）。
+        # pcap 时间戳只有微秒精度，所以最小可分辨单位就是 1 µs。
+        deltas: dict[int, int | None] = {}
+        prev = None
+        for row in matched:
+            if prev is None:
+                deltas[row.id] = None
+            else:
+                gap = (row.ts - (prev.ts + prev.duration_us / 1_000_000.0)) * 1_000_000.0
+                deltas[row.id] = max(0, int(round(gap)))
+            prev = row
 
         if before_id is not None:
             candidates = [row for row in matched if row.id < before_id]
@@ -1108,7 +1186,15 @@ class UsbCaptureManager:
         else:
             page = matched[-limit:]
 
-        return {"total": total, "items": [row.to_row() for row in page]}
+        return {
+            "total": total,
+            "items": [row.to_row(deltas.get(row.id)) for row in page],
+            # 游标：CLI 的 --follow 用 nextId 作为下一次的 afterId；oldestId
+            # 用于提示「请求的游标已被环形缓存覆盖」。
+            "oldestId": rows[0].id if rows else None,
+            "nextId": next_id,
+            "buffered": len(rows),
+        }
 
     @staticmethod
     def _matches(row: TransferRecord, filters: dict) -> bool:
@@ -1124,13 +1210,27 @@ class UsbCaptureManager:
             return False
         if filters.get("endpoint") is not None and row.endpoint != int(filters["endpoint"]):
             return False
-        status_filter = filters.get("status")
-        if status_filter == "ok" and row.status != 0:
-            return False
-        if status_filter == "error" and row.status == 0:
-            return False
+        status_filter = str(filters.get("status") or "").strip().lower()
+        if status_filter:
+            if status_filter == "ok":
+                if row.status != 0:
+                    return False
+            elif status_filter == "error":
+                if row.status == 0:
+                    return False
+            else:
+                # 也接受具体状态名（success / stall / canceled / babble…），
+                # 否则像 --status CANCELED 这种写法会被静默忽略、返回全部
+                if status_filter not in status_name(row.status).lower():
+                    return False
         min_length = filters.get("minLength")
         if min_length is not None and row.length < int(min_length):
+            return False
+        from_ts = filters.get("fromTs")
+        if from_ts is not None and row.ts < float(from_ts):
+            return False
+        to_ts = filters.get("toTs")
+        if to_ts is not None and row.ts > float(to_ts):
             return False
         needle = (filters.get("q") or "").strip().lower()
         if needle:
@@ -1242,6 +1342,10 @@ class UsbCaptureManager:
 
     def devices(self) -> dict:
         return {"tree": self._collector.tree()}
+
+    def documents(self) -> list[dict]:
+        """当前捕获/离线解析出的描述符文档（供 ``usb_test`` 与 from-capture 复用）。"""
+        return self._collector.documents()
 
     def clear(self) -> dict:
         with self._lock:

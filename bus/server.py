@@ -33,12 +33,18 @@ from api import serial
 from api import modbus
 from api import network
 from api import usb
+from api import usb_descriptors
+from api import usb_dfu
+from api import usb_hid
+from api import usb_tests
+from api import usb_winusb
 from core.events import event_manager
+from core.stream_hub import stream_hub
 
 from common import omni_service
 
 # 后端版本号（bus 服务独立发版：bus-vX.Y.Z）
-BACKEND_VERSION = "0.1.1"
+BACKEND_VERSION = "0.7.1"
 
 # CLI ↔ 后端协议版本（只增不改语义；见 docs/protocol.md）
 PROTOCOL_VERSION = 1
@@ -52,6 +58,7 @@ async def lifespan(app: FastAPI):
     """应用生命周期"""
     loop = asyncio.get_event_loop()
     event_manager.set_loop(loop)
+    stream_hub.set_loop(loop)
 
     logger.info("OMNI Bus backend started")
 
@@ -82,6 +89,11 @@ app.include_router(serial.router, prefix="/api/serial", tags=["serial"])
 app.include_router(modbus.router, prefix="/api/modbus", tags=["modbus"])
 app.include_router(network.router, prefix="/api/network", tags=["network"])
 app.include_router(usb.router, prefix="/api/usb", tags=["usb"])
+app.include_router(usb_descriptors.router, prefix="/api/usb/desc", tags=["usb"])
+app.include_router(usb_tests.router, prefix="/api/usb/test", tags=["usb"])
+app.include_router(usb_hid.router, prefix="/api/usb/hid", tags=["usb"])
+app.include_router(usb_winusb.router, prefix="/api/usb/winusb", tags=["usb"])
+app.include_router(usb_dfu.router, prefix="/api/usb/dfu", tags=["usb"])
 
 # POST /api/system/shutdown：由 common 统一实现（含看门狗）
 omni_service.install_shutdown(app, SERVICE_NAME)
@@ -91,6 +103,11 @@ omni_service.install_shutdown(app, SERVICE_NAME)
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await event_manager.handle_websocket(websocket)
+
+
+@app.websocket("/ws/stream")
+async def stream_websocket_endpoint(websocket: WebSocket):
+    await stream_hub.handle_websocket(websocket)
 
 
 @app.get("/api/health")

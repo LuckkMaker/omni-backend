@@ -2,7 +2,8 @@
 
 本模块只做纯逻辑（不依赖 FastAPI / 文件系统），便于单元测试：
   - SETUP 包、标准/类请求、URB 状态名
-  - 设备/配置/接口/端点/字符串/BOS/IAD 描述符解析
+  - 描述符解析**委托** ``core/usb_desc.py``（唯一实现），本节只负责把模型
+    转成抓包页沿用的 dict 形状
   - CDC ACM、HID、MSC、DFU 的基础类解码
   - ``DescriptorCollector``: 从控制传输流中重建设备描述符树
 """
@@ -11,6 +12,8 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, field
+
+from core import usb_desc
 
 # ── 常量表 ────────────────────────────────────────────────
 
@@ -80,6 +83,32 @@ DEVICE_CLASSES = {
     0xFF: "Vendor Specific",
 }
 
+#: Hub class SetPortFeature/ClearPortFeature 选择子（USB 2.0 hub 规范）
+HUB_FEATURE_NAMES = {
+    0: "PORT_CONNECTION",
+    1: "PORT_ENABLE",
+    2: "PORT_SUSPEND",
+    3: "PORT_OVER_CURRENT",
+    4: "PORT_RESET",
+    8: "PORT_POWER",
+    9: "PORT_LOW_SPEED",
+    16: "C_PORT_CONNECTION",
+    17: "C_PORT_ENABLE",
+    18: "C_PORT_SUSPEND",
+    19: "C_PORT_OVER_CURRENT",
+    20: "C_PORT_RESET",
+    21: "C_PORT_POWER",
+}
+
+#: Hub class 请求码
+HUB_REQUESTS = {
+    0: "GET_STATUS",
+    1: "CLEAR_FEATURE",
+    3: "SET_FEATURE",
+    6: "GET_DESCRIPTOR",
+    7: "SET_DESCRIPTOR",
+}
+
 CDC_REQUESTS = {
     0x00: "SEND_ENCAPSULATED_COMMAND",
     0x01: "GET_ENCAPSULATED_RESPONSE",
@@ -87,6 +116,32 @@ CDC_REQUESTS = {
     0x21: "GET_LINE_CODING",
     0x22: "SET_CONTROL_LINE_STATE",
     0x23: "SEND_BREAK",
+}
+
+#: CDC NCM（subclass 0x0D）的类请求：NTB 参数协商 + 以太网过滤
+NCM_REQUESTS = {
+    0x40: "SET_ETHERNET_MULTICAST_FILTERS",
+    0x41: "SET_ETHERNET_PM_PATTERN_FILTER",
+    0x42: "GET_ETHERNET_PM_PATTERN_FILTER",
+    0x43: "SET_ETHERNET_PACKET_FILTER",
+    0x44: "GET_ETHERNET_STATISTIC",
+    0x80: "GET_NTB_PARAMETERS",
+    0x81: "GET_NET_ADDRESS",
+    0x82: "SET_NET_ADDRESS",
+    0x83: "GET_NTB_FORMAT",
+    0x84: "SET_NTB_FORMAT",
+    0x85: "GET_NTB_INPUT_SIZE",
+    0x86: "SET_NTB_INPUT_SIZE",
+    0x87: "GET_MAX_DATAGRAM_SIZE",
+    0x88: "SET_MAX_DATAGRAM_SIZE",
+    0x89: "GET_CRC_MODE",
+    0x8A: "SET_CRC_MODE",
+}
+
+#: RNDIS（interface class 0xEF/0x04）的控制请求，码值与 CDC 一致
+RNDIS_REQUESTS = {
+    0x00: "SEND_ENCAPSULATED_COMMAND",
+    0x01: "GET_ENCAPSULATED_RESPONSE",
 }
 
 HID_REQUESTS = {
@@ -135,19 +190,93 @@ MSC_OPCODES = {
 USBD_STATUS_NAMES = {
     0x00000000: "SUCCESS",
     0x40000000: "PENDING",
+    # 传输/协议错误
+    0xC0000001: "CRC",
+    0xC0000002: "BTSTUFF",
+    0xC0000003: "DATA_TOGGLE_MISMATCH",
     0xC0000004: "STALL_PID",
     0xC0000005: "DEV_NOT_RESPONDING",
+    0xC0000006: "PID_CHECK_FAILURE",
+    0xC0000007: "UNEXPECTED_PID",
     0xC0000008: "DATA_OVERRUN",
     0xC0000009: "DATA_UNDERRUN",
     0xC000000C: "BUFFER_OVERRUN",
     0xC000000D: "BUFFER_UNDERRUN",
+    0xC000000F: "NOT_ACCESSED",
+    0xC0000010: "FIFO",
+    0xC0000011: "XACT_ERROR",
+    0xC0000012: "BABBLE_DETECTED",
+    0xC0000013: "DATA_BUFFER_ERROR",
+    0xC0000030: "ENDPOINT_HALTED",
+    # 栈/参数错误
+    0x80000200: "INVALID_URB_FUNCTION",
+    0x80000300: "INVALID_PARAMETER",
+    0x80000400: "ERROR_BUSY",
+    0x80000600: "INVALID_PIPE_HANDLE",
+    0x80000700: "NO_BANDWIDTH",
+    0x80000800: "INTERNAL_HC_ERROR",
+    0x80000900: "ERROR_SHORT_TRANSFER",
+    # 等时/帧
+    0xC0000A00: "BAD_START_FRAME",
+    0xC0000B00: "ISOCH_REQUEST_FAILED",
+    0xC0000C00: "FRAME_CONTROL_OWNED",
+    0xC0000D00: "FRAME_CONTROL_NOT_OWNED",
+    0xC0000E00: "NOT_SUPPORTED",
+    0xC0000F00: "INVALID_CONFIGURATION_DESCRIPTOR",
+    # 设备移除 / 取消
+    0xC0007000: "DEVICE_GONE",
     0xC0010000: "CANCELED",
 }
 
+#: Windows usbdi.h 的 URB_FUNCTION_*（只列常见项，其余回落成 URB_0xNNNN）
 _URB_TRANSFER_FUNCTIONS = {
+    0x0000: "SELECT_CONFIGURATION",
+    0x0001: "SELECT_INTERFACE",
+    0x0002: "ABORT_PIPE",
+    0x0003: "TAKE_FRAME_LENGTH_CONTROL",
+    0x0004: "RELEASE_FRAME_LENGTH_CONTROL",
+    0x0005: "GET_FRAME_LENGTH",
+    0x0006: "SET_FRAME_LENGTH",
+    0x0007: "GET_CURRENT_FRAME_NUMBER",
     0x0008: "CONTROL_TRANSFER",
     0x0009: "BULK_OR_INTERRUPT_TRANSFER",
     0x000A: "ISOCH_TRANSFER",
+    0x000B: "GET_DESCRIPTOR_FROM_DEVICE",
+    0x000C: "SET_DESCRIPTOR_TO_DEVICE",
+    0x000D: "SET_FEATURE_TO_DEVICE",
+    0x000E: "SET_FEATURE_TO_INTERFACE",
+    0x000F: "SET_FEATURE_TO_ENDPOINT",
+    0x0010: "CLEAR_FEATURE_TO_DEVICE",
+    0x0011: "CLEAR_FEATURE_TO_INTERFACE",
+    0x0012: "CLEAR_FEATURE_TO_ENDPOINT",
+    0x0013: "GET_STATUS_FROM_DEVICE",
+    0x0014: "GET_STATUS_FROM_INTERFACE",
+    0x0015: "GET_STATUS_FROM_ENDPOINT",
+    0x0017: "VENDOR_DEVICE",
+    0x0018: "VENDOR_INTERFACE",
+    0x0019: "VENDOR_ENDPOINT",
+    0x001A: "CLASS_DEVICE",
+    0x001B: "CLASS_INTERFACE",
+    0x001C: "CLASS_ENDPOINT",
+    0x001E: "SYNC_RESET_PIPE_AND_CLEAR_STALL",
+    0x001F: "CLASS_OTHER",
+    0x0020: "VENDOR_OTHER",
+    0x0021: "GET_STATUS_FROM_OTHER",
+    0x0022: "CLEAR_FEATURE_TO_OTHER",
+    0x0023: "SET_FEATURE_TO_OTHER",
+    0x0024: "GET_DESCRIPTOR_FROM_ENDPOINT",
+    0x0025: "SET_DESCRIPTOR_TO_ENDPOINT",
+    0x0026: "GET_CONFIGURATION",
+    0x0027: "GET_INTERFACE",
+    0x0028: "GET_DESCRIPTOR_FROM_INTERFACE",
+    0x0029: "SET_DESCRIPTOR_TO_INTERFACE",
+    0x002A: "GET_MS_FEATURE_DESCRIPTOR",
+    0x0030: "SYNC_RESET_PIPE",
+    0x0031: "SYNC_CLEAR_STALL",
+    0x0032: "CONTROL_TRANSFER_EX",
+    0x0038: "RESET_PIPE",
+    0x0039: "OPEN_STATIC_STREAMS",
+    0x003A: "CLOSE_STATIC_STREAMS",
 }
 
 
@@ -174,8 +303,23 @@ def class_name(cls: int, subcls: int = 0, protocol: int = 0) -> str:
     return DEVICE_CLASSES.get(cls, f"Class 0x{cls:02X}")
 
 
+def _normalize_hex_id(value: str) -> str | None:
+    """``0xC251`` / ``C251`` / ``c251`` → ``0xC251``；非法返回 None。"""
+    text = str(value).strip()
+    if text.lower().startswith("0x"):
+        text = text[2:]
+    try:
+        return f"0x{int(text, 16):04X}"
+    except ValueError:
+        return None
+
+
 def class_hint_for(cls: int, subcls: int = 0) -> str | None:
     """把 bDeviceClass/bInterfaceClass 转成前端用的短标签"""
+    if cls == 0xEF and subcls == 0x04:
+        return "rndis"
+    if cls == 0x02 and subcls == 0x0D:
+        return "ncm"
     if cls == 0x02:
         return "cdc"
     if cls == 0x03:
@@ -265,11 +409,23 @@ def decode_setup(setup: bytes, class_hint: str | None = None) -> dict:
         decoded["target"] = w_index
     elif req_type == "class" and class_hint == "cdc":
         _decode_cdc_setup_fields(request, w_value, w_index, w_length, decoded)
+    elif req_type == "class" and class_hint == "ncm":
+        decoded["interface"] = w_index
+        if request in (0x84, 0x8A):
+            decoded["value"] = w_value
+        elif request in (0x86, 0x88):
+            decoded["dataLength"] = w_length
     elif req_type == "class" and class_hint == "hid":
         _decode_hid_setup_fields(request, w_value, w_index, w_length, decoded)
     elif req_type == "class" and class_hint == "msc":
         decoded["mscRequest"] = request
         decoded["interface"] = w_index
+    elif req_type == "class" and class_hint == "hub":
+        if request in (0, 1, 3):  # GET_STATUS / CLEAR_FEATURE / SET_FEATURE
+            decoded["hubFeature"] = HUB_FEATURE_NAMES.get(
+                w_value, f"0x{w_value:04X}"
+            )
+            decoded["port"] = w_index + 1
     elif req_type == "class" and class_hint == "dfu":
         decoded["interface"] = w_index
     elif req_type == "vendor":
@@ -301,6 +457,9 @@ def _request_name(req_type: str, request: int, class_hint: str | None) -> str:
             "cdc": CDC_REQUESTS,
             "hid": HID_REQUESTS,
             "dfu": DFU_REQUESTS,
+            "hub": HUB_REQUESTS,
+            "rndis": RNDIS_REQUESTS,
+            "ncm": NCM_REQUESTS,
         }.get(class_hint or "", {})
         return table.get(request, f"CLASS_0x{request:02X}")
     if req_type == "vendor":
@@ -354,6 +513,10 @@ def _setup_summary(
         )
     elif name == "SET_ADDRESS":
         parts.append(f"SET_ADDRESS({decoded.get('deviceAddress', '?')})")
+    elif decoded.get("hubFeature"):
+        parts.append(
+            f"{name}({decoded['hubFeature']}, port {decoded.get('port', '?')})"
+        )
     elif name in ("SET_FEATURE", "CLEAR_FEATURE"):
         parts.append(f"{name}(sel=0x{decoded.get('featureSelector', 0):04X})")
     elif name == "SET_LINE_CODING":
@@ -384,257 +547,198 @@ def _setup_summary(
     return " ".join(parts)
 
 
-# ── 描述符解析 ────────────────────────────────────────────
-
-def _parse_descriptor_chain(data: bytes) -> list[tuple[int, int, bytes]]:
-    """把配置描述符切成 (type, index, raw) 列表，防御 bLength=0"""
-    out: list[tuple[int, int, bytes]] = []
-    pos = 0
-    while pos + 2 <= len(data):
-        length = data[pos]
-        dtype = data[pos + 1]
-        if length < 2 or pos + length > len(data):
-            break
-        out.append((dtype, pos, data[pos : pos + length]))
-        pos += length
-    return out
+# ── 描述符解析（委托 usb_desc；保持旧 dict 形状供 GUI/API 使用） ──
+#
+# 唯一的解析实现是 ``core/usb_desc.py``。本节的函数只做「模型 → 旧 dict」的
+# 形状转换，字段名与顺序保持与既有抓包页一致，避免前端契约变化。
 
 
 def parse_device_descriptor(data: bytes) -> dict:
-    if len(data) < 18:
-        return {"error": f"设备描述符长度不足（{len(data)} < 18）"}
-    (
-        _blen,
-        _btype,
-        bcd_usb,
-        dev_class,
-        dev_subclass,
-        dev_protocol,
-        max_packet0,
-        vid,
-        pid,
-        bcd_device,
-        i_manufacturer,
-        i_product,
-        i_serial,
-        num_configs,
-    ) = struct.unpack_from("<BBHBBBBHHHBBBB", data, 0)
+    try:
+        dev = usb_desc.parse_device_descriptor(data)
+    except usb_desc.DescriptorError as exc:
+        return {"error": str(exc)}
     return {
-        "bcdUSB": f"{bcd_usb >> 8}.{(bcd_usb >> 4) & 0x0F}{bcd_usb & 0x0F}",
-        "deviceClass": dev_class,
-        "deviceClassName": class_name(dev_class, dev_subclass, dev_protocol),
-        "deviceSubClass": dev_subclass,
-        "deviceProtocol": dev_protocol,
-        "maxPacketSize0": max_packet0,
-        "vid": f"0x{vid:04X}",
-        "pid": f"0x{pid:04X}",
-        "bcdDevice": f"{bcd_device >> 8}.{(bcd_device >> 4) & 0x0F}{bcd_device & 0x0F}",
-        "iManufacturer": i_manufacturer,
-        "iProduct": i_product,
-        "iSerialNumber": i_serial,
-        "numConfigurations": num_configs,
+        "bcdUSB": usb_desc.bcd_text(dev.bcd_usb),
+        "deviceClass": dev.klass,
+        "deviceClassName": class_name(dev.klass, dev.subclass, dev.protocol),
+        "deviceSubClass": dev.subclass,
+        "deviceProtocol": dev.protocol,
+        "maxPacketSize0": dev.max_packet_size0,
+        "vid": f"0x{dev.vid:04X}",
+        "pid": f"0x{dev.pid:04X}",
+        "bcdDevice": usb_desc.bcd_text(dev.bcd_device),
+        "iManufacturer": dev.i_manufacturer,
+        "iProduct": dev.i_product,
+        "iSerialNumber": dev.i_serial,
+        "numConfigurations": dev.num_configurations,
     }
+
+
+def _class_descriptor_dict(item: usb_desc.ClassDescriptor) -> dict | None:
+    """把类描述符模型转成旧契约的 dict；未知类型返回 None（旧实现直接忽略）。"""
+    raw = item.raw
+    if item.kind == "IAD":
+        first = usb_desc.as_int(item.fields.get("firstInterface"))
+        count = usb_desc.as_int(item.fields.get("interfaceCount"))
+        klass = usb_desc.as_int(item.fields.get("class"))
+        subclass = usb_desc.as_int(item.fields.get("subClass"))
+        protocol = usb_desc.as_int(item.fields.get("protocol"))
+        return {
+            "type": "IAD",
+            "firstInterface": first,
+            "interfaceCount": count,
+            "class": klass,
+            "className": class_name(klass, subclass, protocol),
+            "subclass": subclass,
+            "protocol": protocol,
+            "iFunction": usb_desc.as_int(item.fields.get("iFunction")),
+        }
+    if item.kind == "CS_INTERFACE":
+        return {
+            "type": "CS_INTERFACE",
+            "subtype": item.subtype,
+            "hex": usb_desc.hex_string(raw),
+        }
+    if item.kind == "HID":
+        entry: dict = {"type": "HID", "hex": usb_desc.hex_string(raw)}
+        if len(raw) >= 9:
+            bcd_hid = struct.unpack_from("<H", raw, 2)[0]
+            entry.update(
+                {
+                    "bcdHID": f"{bcd_hid >> 8}.{bcd_hid & 0xFF:02X}",
+                    "countryCode": raw[4],
+                    "numDescriptors": raw[5],
+                    "reportDescriptorType": raw[6],
+                    "reportDescriptorLength": struct.unpack_from("<H", raw, 7)[0],
+                }
+            )
+        return entry
+    if item.kind == "HID_REPORT":
+        return {
+            "type": "HID_REPORT",
+            "length": len(raw),
+            "hex": hex_bytes(raw, 128),
+        }
+    return None
 
 
 def parse_config_descriptor(data: bytes) -> dict:
     """解析整段配置描述符（含接口/端点/类描述符）"""
-    if len(data) < 9:
-        return {"error": f"配置描述符长度不足（{len(data)} < 9）", "interfaces": []}
-
-    (
-        _blen,
-        _btype,
-        total_length,
-        num_interfaces,
-        config_value,
-        i_config,
-        attributes,
-        max_power,
-    ) = struct.unpack_from("<BBHBBBBB", data, 0)
+    try:
+        config = usb_desc.parse_config_descriptor(data)
+    except usb_desc.DescriptorError as exc:
+        return {"error": str(exc), "interfaces": []}
 
     interfaces: list[dict] = []
-    current: dict | None = None
     endpoint_classes: list[dict] = []
+    for interface in config.interfaces:
+        endpoints = []
+        for endpoint in interface.endpoints:
+            endpoints.append(
+                {
+                    "address": endpoint.address,
+                    "number": endpoint.number,
+                    "direction": endpoint.direction,
+                    "type": endpoint.transfer_type,
+                    "maxPacketSize": endpoint.max_packet_size,
+                    "interval": endpoint.interval,
+                }
+            )
+            endpoint_classes.append(
+                {
+                    "address": endpoint.address,
+                    "class": interface.klass,
+                    "subclass": interface.subclass,
+                    "protocol": interface.protocol,
+                }
+            )
+        class_descriptors = []
+        for item in interface.class_descriptors:
+            converted = _class_descriptor_dict(item)
+            if converted is not None:
+                class_descriptors.append(converted)
+        interfaces.append(
+            {
+                "number": interface.number,
+                "alternate": interface.alternate,
+                "numEndpoints": interface.declared_endpoints,
+                "class": interface.klass,
+                "className": class_name(
+                    interface.klass, interface.subclass, interface.protocol
+                ),
+                "subclass": interface.subclass,
+                "protocol": interface.protocol,
+                "iInterface": interface.i_interface,
+                "endpoints": endpoints,
+                "classDescriptors": class_descriptors,
+            }
+        )
 
-    for dtype, _pos, raw in _parse_descriptor_chain(data[9:]):
-        if dtype == 4 and len(raw) >= 9:  # INTERFACE
-            (
-                _l,
-                _t,
-                iface_num,
-                alt,
-                num_ep,
-                iface_class,
-                iface_sub,
-                iface_proto,
-                i_iface,
-            ) = struct.unpack_from("<BBBBBBBBB", raw, 0)
-            current = {
-                "number": iface_num,
-                "alternate": alt,
-                "numEndpoints": num_ep,
-                "class": iface_class,
-                "className": class_name(iface_class, iface_sub, iface_proto),
-                "subclass": iface_sub,
-                "protocol": iface_proto,
-                "iInterface": i_iface,
-                "endpoints": [],
-                "classDescriptors": [],
-            }
-            interfaces.append(current)
-        elif dtype == 5 and len(raw) >= 7:  # ENDPOINT
-            (
-                _l,
-                _t,
-                ep_addr,
-                ep_attr,
-                max_packet,
-                interval,
-            ) = struct.unpack_from("<BBBBHB", raw, 0)
-            ep = {
-                "address": ep_addr,
-                "number": ep_addr & 0x0F,
-                "direction": "in" if ep_addr & 0x80 else "out",
-                "type": {0: "control", 1: "isochronous", 2: "bulk", 3: "interrupt"}[
-                    ep_attr & 0x03
-                ],
-                "maxPacketSize": max_packet & 0x7FF,
-                "interval": interval,
-            }
-            if current is not None:
-                current["endpoints"].append(ep)
-                endpoint_classes.append(
-                    {
-                        "address": ep_addr,
-                        "class": current["class"],
-                        "subclass": current["subclass"],
-                        "protocol": current["protocol"],
-                    }
-                )
-        elif dtype == 0x0B and len(raw) >= 8:  # IAD
-            (
-                _l,
-                _t,
-                first_if,
-                if_count,
-                func_class,
-                func_sub,
-                func_proto,
-                i_func,
-            ) = struct.unpack_from("<BBBBBBBB", raw, 0)
-            entry = {
-                "type": "IAD",
-                "firstInterface": first_if,
-                "interfaceCount": if_count,
-                "class": func_class,
-                "className": class_name(func_class, func_sub, func_proto),
-                "subclass": func_sub,
-                "protocol": func_proto,
-                "iFunction": i_func,
-            }
-            if current is not None:
-                current["classDescriptors"].append(entry)
-        elif dtype == 0x24 and current is not None:  # class-specific interface
-            current["classDescriptors"].append(
-                {
-                    "type": "CS_INTERFACE",
-                    "subtype": raw[2] if len(raw) > 2 else None,
-                    "hex": raw.hex(" ").upper(),
-                }
-            )
-        elif dtype == 0x21 and current is not None:  # HID
-            entry: dict = {"type": "HID", "hex": raw.hex(" ").upper()}
-            if len(raw) >= 9:
-                bcd_hid = struct.unpack_from("<H", raw, 2)[0]
-                entry.update(
-                    {
-                        "bcdHID": f"{bcd_hid >> 8}.{bcd_hid & 0xFF:02X}",
-                        "countryCode": raw[4],
-                        "numDescriptors": raw[5],
-                        "reportDescriptorType": raw[6],
-                        "reportDescriptorLength": struct.unpack_from("<H", raw, 7)[0],
-                    }
-                )
-            current["classDescriptors"].append(entry)
-        elif dtype == 0x22 and current is not None:  # HID report descriptor
-            current["classDescriptors"].append(
-                {
-                    "type": "HID_REPORT",
-                    "length": len(raw),
-                    "hex": hex_bytes(raw, 128),
-                }
-            )
+    config_classes = []
+    for item in config.class_descriptors:
+        converted = _class_descriptor_dict(item)
+        if converted is not None:
+            config_classes.append(converted)
 
     return {
-        "totalLength": total_length,
-        "numInterfaces": num_interfaces,
-        "configurationValue": config_value,
-        "iConfiguration": i_config,
-        "attributes": attributes,
-        "selfPowered": bool(attributes & 0x40),
-        "remoteWakeup": bool(attributes & 0x20),
-        "maxPowerMa": max_power * 2,
+        "totalLength": config.total_length,
+        "numInterfaces": config.declared_num_interfaces or config.num_interfaces,
+        "configurationValue": config.value,
+        "iConfiguration": config.i_configuration,
+        "attributes": config.attributes,
+        "selfPowered": bool(config.attributes & 0x40),
+        "remoteWakeup": bool(config.attributes & 0x20),
+        "maxPowerMa": config.max_power * 2,
         "interfaces": interfaces,
         "endpointClasses": endpoint_classes,
+        # 配置级类描述符（IAD 常出现在接口之前）；旧契约没有此键，新增不破坏消费方
+        "classDescriptors": config_classes,
     }
 
 
 def parse_string_descriptor(data: bytes) -> str:
-    if len(data) < 2:
-        return ""
-    length = min(data[0], len(data))
-    body = data[2:length]
-    if len(body) % 2:
-        body = body[:-1]
     try:
-        return body.decode("utf-16-le", errors="replace").rstrip("\x00")
-    except Exception:
+        return usb_desc.parse_string_descriptor(data)
+    except usb_desc.DescriptorError:
         return ""
 
 
 def parse_device_qualifier(data: bytes) -> dict:
-    if len(data) < 10:
-        return {"error": "设备限定描述符长度不足"}
-    (
-        _l,
-        _t,
-        bcd_usb,
-        dev_class,
-        dev_sub,
-        dev_proto,
-        max_packet0,
-        num_configs,
-        _reserved,
-    ) = struct.unpack_from("<BBHBBBBBB", data, 0)
+    try:
+        parsed = usb_desc.parse_device_qualifier(data)
+    except usb_desc.DescriptorError as exc:
+        return {"error": str(exc)}
     return {
-        "bcdUSB": f"{bcd_usb >> 8}.{bcd_usb & 0xFF:02X}",
-        "deviceClass": dev_class,
-        "deviceClassName": class_name(dev_class, dev_sub, dev_proto),
-        "maxPacketSize0": max_packet0,
-        "numConfigurations": num_configs,
+        "bcdUSB": f"{parsed['bcdUSB'] >> 8}.{parsed['bcdUSB'] & 0xFF:02X}",
+        "deviceClass": parsed["class"],
+        "deviceClassName": class_name(
+            parsed["class"], parsed["subClass"], parsed["protocol"]
+        ),
+        "maxPacketSize0": parsed["maxPacketSize0"],
+        "numConfigurations": parsed["numConfigurations"],
     }
 
 
 def parse_bos_descriptor(data: bytes) -> dict:
-    if len(data) < 5:
-        return {"error": "BOS 描述符长度不足"}
-    _l, _t, total_length, num_caps = struct.unpack_from("<BBHB", data, 0)
-    caps = []
-    pos = 5
-    while pos + 3 <= len(data):
-        length = data[pos]
-        dtype = data[pos + 1]
-        if length < 3 or pos + length > len(data):
-            break
-        caps.append(
+    try:
+        bos = usb_desc.parse_bos_descriptor(data)
+    except usb_desc.DescriptorError as exc:
+        return {"error": str(exc)}
+    capabilities = []
+    for item in bos.capabilities:
+        capabilities.append(
             {
-                "type": DESCRIPTOR_TYPES.get(dtype, f"0x{dtype:02X}"),
-                "length": length,
-                "hex": hex_bytes(data[pos : pos + length], 64),
+                "type": DESCRIPTOR_TYPES.get(item.dtype, f"0x{item.dtype:02X}"),
+                "length": len(item.raw),
+                "hex": hex_bytes(item.raw, 64),
             }
         )
-        pos += length
-    return {"totalLength": total_length, "numDeviceCaps": num_caps, "capabilities": caps}
+    return {
+        "totalLength": bos.total_length,
+        "numDeviceCaps": len(bos.capabilities),
+        "capabilities": capabilities,
+    }
 
 
 # ── 类解码 ────────────────────────────────────────────────
@@ -715,6 +819,44 @@ def decode_cdc_payload(request: int, direction: str, data: bytes) -> dict | None
 
 # ── 传输摘要 ──────────────────────────────────────────────
 
+def decode_ncm_ntb(data: bytes) -> dict | None:
+    """解析 CDC NCM 的 NTB16 头（NTH16/NDP16），用于抓包摘要。
+
+    只做"够看"的解析：签名、序列号、块长、NDP 位置与前几个 DPE。
+    ``data`` 可能被 snaplen 截断，越界的 DPE 直接停（不报错）。
+    """
+    if len(data) < 16 or data[0:4] != b"NCMH":
+        return None
+    header_len = struct.unpack_from("<H", data, 4)[0]
+    seq = struct.unpack_from("<H", data, 6)[0]
+    block_len = struct.unpack_from("<H", data, 8)[0]
+    ndp_index = struct.unpack_from("<H", data, 10)[0]
+    if header_len < 12 or ndp_index + 8 > len(data) or data[ndp_index : ndp_index + 4] != b"NCM0":
+        return None
+    ndp_len = struct.unpack_from("<H", data, ndp_index + 4)[0]
+    next_ndp = struct.unpack_from("<H", data, ndp_index + 6)[0]
+    dgrams: list[tuple[int, int]] = []
+    pos = ndp_index + 8
+    limit = min(len(data), ndp_index + max(ndp_len, 8))
+    while pos + 4 <= limit:
+        index, dlen = struct.unpack_from("<HH", data, pos)
+        pos += 4
+        if index == 0 or dlen == 0:  # Null entry
+            break
+        if index + dlen > len(data):
+            dgrams.append((index, dlen))
+            break
+        dgrams.append((index, dlen))
+    return {
+        "headerLength": header_len,
+        "sequence": seq,
+        "blockLength": block_len,
+        "ndpIndex": ndp_index,
+        "nextNdpIndex": next_ndp,
+        "datagrams": dgrams,
+    }
+
+
 def summarize_transfer(
     transfer_type: int,
     direction: str,
@@ -742,6 +884,17 @@ def summarize_transfer(
         return (
             f"MSC CSW {msc['statusName']} residue={msc['residue']}B"
         )
+
+    # 不依赖 class_hint：NCM 数据经 bulk 传输，签名自证（"NCMH"），
+    # 而 collector 对数据接口 alt 1 的端点不一定能给出 ncm 提示
+    if transfer_type == 3 and data[:4] == b"NCMH":
+        ntb = decode_ncm_ntb(data)
+        if ntb is not None:
+            spans = ",".join(f"{index}+{dlen}" for index, dlen in ntb["datagrams"]) or "-"
+            return (
+                f"NTB16 seq={ntb['sequence']} blk={ntb['blockLength']} "
+                f"dgrams={len(ntb['datagrams'])} [{spans}]"
+            )
 
     type_label = TRANSFER_TYPE_LABELS.get(transfer_type, "unknown")
     if transfer_type == 0:
@@ -848,6 +1001,22 @@ class DescriptorCollector:
             state.endpoint_classes[item["address"] & 0x0F] = item
 
     # ── 查询 ──────────────────────────────────────────────
+    def device_addresses(
+        self, *, vid: str | None = None, pid: str | None = None
+    ) -> set[tuple[int, int]]:
+        """按 VID/PID 找抓包期间枚举到的设备地址（``0xC251`` / ``C251`` 均可）。"""
+        want_vid = _normalize_hex_id(vid) if vid else None
+        want_pid = _normalize_hex_id(pid) if pid else None
+        out: set[tuple[int, int]] = set()
+        for key, state in self._devices.items():
+            device = state.device or {}
+            if want_vid and device.get("vid") != want_vid:
+                continue
+            if want_pid and device.get("pid") != want_pid:
+                continue
+            out.add(key)
+        return out
+
     def class_hint(self, bus: int, device: int, endpoint: int) -> str | None:
         state = self._devices.get((bus, device))
         if state is None:
@@ -859,6 +1028,15 @@ class DescriptorCollector:
                 hint = class_hint_for(cls, sub)
                 if hint:
                     return hint
+            if cls == 0xEF and (endpoint & 0x7F) == 0:
+                # 复合设备（0xEF/0x02）的控制请求：按接口类推断（RNDIS/CDC/HID…）
+                for config in state.parsed_configs.values():
+                    for interface in config.get("interfaces") or []:
+                        hint = class_hint_for(
+                            interface.get("class", 0), interface.get("subclass", 0)
+                        )
+                        if hint:
+                            return hint
         item = state.endpoint_classes.get(endpoint & 0x0F)
         if item:
             return class_hint_for(item.get("class", 0), item.get("subclass", 0))
@@ -866,6 +1044,39 @@ class DescriptorCollector:
 
     def device_ids(self) -> list[tuple[int, int]]:
         return sorted(self._devices.keys())
+
+    def documents(self) -> list[dict]:
+        """把已收集的原始描述符整理成 ``usb_desc`` JSON 文档（每个设备一份）。
+
+        供 ``/api/usb/desc/from-capture`` 使用：抓包 → 文档 → 改 → 生成 hex。
+        描述符不完整（只有半个配置）时跳过该配置，而不是整份丢弃。
+        """
+        out: list[dict] = []
+        for (bus, device), state in sorted(self._devices.items()):
+            device_obj = None
+            if state.device_desc:
+                try:
+                    device_obj = usb_desc.parse_device_descriptor(state.device_desc)
+                except usb_desc.DescriptorError:
+                    device_obj = None
+            configs = []
+            for index in sorted(state.configs):
+                try:
+                    configs.append(usb_desc.parse_config_descriptor(state.configs[index]))
+                except usb_desc.DescriptorError:
+                    continue
+            if device_obj is None and not configs:
+                continue
+            out.append(
+                {
+                    "bus": bus,
+                    "device": device,
+                    "document": usb_desc.to_document(
+                        device_obj, configs, state.strings
+                    ),
+                }
+            )
+        return out
 
     def tree(self) -> list[dict]:
         nodes: list[dict] = []
@@ -922,6 +1133,10 @@ class DescriptorCollector:
                         or "-",
                     },
                 ]
+                config_name = self._string(state, cfg.get("iConfiguration") or 0, 0x0409)
+                if config_name:
+                    cfg_fields.append({"name": "配置字符串", "value": config_name})
+                iad_nodes = self._iad_nodes(state, cfg)
                 iface_nodes = []
                 for iface in cfg.get("interfaces", []):
                     iface_fields = [
@@ -934,6 +1149,9 @@ class DescriptorCollector:
                         },
                         {"name": "端点数", "value": str(iface.get("numEndpoints", ""))},
                     ]
+                    interface_name = self._string(state, iface.get("iInterface") or 0, 0x0409)
+                    if interface_name:
+                        iface_fields.append({"name": "接口名", "value": interface_name})
                     ep_nodes = []
                     for ep in iface.get("endpoints", []):
                         ep_nodes.append(
@@ -960,7 +1178,7 @@ class DescriptorCollector:
                         "kind": "configuration",
                         "title": f"配置 {cfg.get('configurationValue')}",
                         "fields": cfg_fields,
-                        "children": iface_nodes,
+                        "children": iad_nodes + iface_nodes,
                     }
                 )
 
@@ -974,6 +1192,36 @@ class DescriptorCollector:
             )
         return nodes
 
+    def _iad_nodes(self, state: "_DeviceState", cfg: dict) -> list[dict]:
+        """把配置里的 IAD 渲染成独立节点（接口关联 + 功能名）。"""
+        nodes: list[dict] = []
+        for item in cfg.get("classDescriptors") or []:
+            if item.get("type") != "IAD":
+                continue
+            first = item.get("firstInterface") or 0
+            count = item.get("interfaceCount") or 0
+            scope = f"{first}..{first + count - 1}" if count > 1 else str(first)
+            fields = [
+                {"name": "接口范围", "value": scope},
+                {"name": "功能类", "value": str(item.get("className") or "")},
+                {
+                    "name": "SubClass/Protocol",
+                    "value": f"{item.get('subclass', 0)}/{item.get('protocol', 0)}",
+                },
+            ]
+            function_name = self._string(state, item.get("iFunction") or 0, 0x0409)
+            if function_name:
+                fields.append({"name": "功能名", "value": function_name})
+            nodes.append(
+                {
+                    "kind": "interface-association",
+                    "title": "IAD 接口关联",
+                    "fields": fields,
+                    "children": [],
+                }
+            )
+        return nodes
+
     @staticmethod
     def _string(state: _DeviceState, index: int, lang_id: int) -> str | None:
         table = state.strings.get(index)
@@ -983,9 +1231,7 @@ class DescriptorCollector:
 
 
 def _config_total_length(data: bytes) -> int | None:
-    if len(data) < 4:
-        return None
-    return struct.unpack_from("<H", data, 2)[0]
+    return usb_desc.config_total_length(data)
 
 
 def describe_transfer(

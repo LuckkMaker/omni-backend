@@ -92,8 +92,8 @@ FLASH_ALGO = {
 }
 
 
-class G32F401x8(CoreSightTarget):
-    """G32F401: 64KB Flash, 16KB SRAM."""
+class _G32F401Base(CoreSightTarget):
+    """Common implementation for the G32F401 family: 64KB Flash, 16KB SRAM."""
 
     VENDOR = "Geehy"
 
@@ -112,3 +112,15 @@ class G32F401x8(CoreSightTarget):
 
     def post_connect_hook(self):
         self.write32(DBGMCU.DBGMCU2, DBGMCU.DBGMCU2_VALUE)
+
+
+class G32F401C8(_G32F401Base):
+    """G32F401C8: 64KB Flash, 16KB SRAM."""
+
+
+class G32F401T8(_G32F401Base):
+    """G32F401T8: 64KB Flash, 16KB SRAM."""
+
+
+class G32F401K8(_G32F401Base):
+    """G32F401K8: 64KB Flash, 16KB SRAM."""

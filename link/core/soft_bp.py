@@ -26,7 +26,11 @@ import threading
 from typing import Callable, Optional
 
 from core.events import event_manager
+
 from core.expr_eval import eval_condition, eval_log
+
+def _log_zone(level: str, message: str) -> None:
+    event_manager.log(level, message.removeprefix("Zone "), "zone")
 
 logger = logging.getLogger(__name__)
 
@@ -69,10 +73,8 @@ _REG_ALIAS = {
     "faultmask": "faultmask", "control": "control",
 }
 
-
 def _fmt_addr(v: int) -> str:
     return f"0x{v:08x}"
-
 
 def _readonly_regs(core, names: list[str]) -> list[str]:
     """读一组寄存器，返回 ["name=value" ...]"""
@@ -334,11 +336,11 @@ class SoftBreakpointHandler:
         extra = " (条件不满足)" if reason == REASON_CONDITION_FALSE else (
             " (日志点)" if reason == REASON_LOG else " (执行命令)"
         )
-        event_manager.log("info", f"Zone Breakpoint skipped: {loc}{extra}")
+        _log_zone("info", f"Zone Breakpoint skipped: {loc}{extra}")
 
     def _exec_log(self, bp: dict):
         text = eval_log(self.core, bp.get("condition") or "")
-        event_manager.log("info", f"Zone Logpoint @ {bp.get('file','')}:{bp.get('line',0)}: {text}")
+        _log_zone("info", f"Zone Logpoint @ {bp.get('file','')}:{bp.get('line',0)}: {text}")
 
     def _exec_commands(self, commands: str):
         for raw in commands.splitlines():
@@ -349,7 +351,7 @@ class SoftBreakpointHandler:
             cmd = parts[0].lower()
             args = parts[1:]
             if cmd in _BLOCKED_COMMANDS or cmd not in EXECUTE_READONLY_COMMANDS:
-                event_manager.log("warning",
+                _log_zone("warning",
                                   f"Zone Breakpoint execute: 非只读命令已拒绝: {cmd}")
                 continue
             try:
@@ -357,7 +359,7 @@ class SoftBreakpointHandler:
             except Exception as e:
                 rows = [f"<{cmd} err {e}>"]
             for row in rows:
-                event_manager.log("info", f"Zone Breakpoint execute: {row}")
+                _log_zone("info", f"Zone Breakpoint execute: {row}")
 
 
 # ── 会话级注册表 ──────────────────────────

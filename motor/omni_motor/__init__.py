@@ -1,0 +1,3 @@
+"""OMNI Motor host backend."""
+
+__version__ = "0.1.1"

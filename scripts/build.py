@@ -6,15 +6,19 @@
 
 用法::
 
-    python scripts/build.py                      # link + bus
+    python scripts/build.py                      # link + bus + motor + esp
     python scripts/build.py --service link
     python scripts/build.py --service bus --clean
+    python scripts/build.py --service motor
+    python scripts/build.py --service esp
     python scripts/build.py --service all --python <venv python>
 
 产物统一落在 ``<repo>/dist/<service>/``：
 
 - ``dist/link/omni-link-backend/omni-link-backend.exe``
 - ``dist/bus/omni-bus-backend/omni-bus-backend.exe``
+- ``dist/motor/omni-motor-backend/omni-motor-backend.exe``
+- ``dist/esp/omni-esp-backend/omni-esp-backend.exe``
 
 每个产物构建后都会执行一次 ``<exe> --help`` 自检（只验证能启动解释器并加载依赖，
 不启动服务、不碰硬件），失败即整体非 0 退出。
@@ -30,12 +34,14 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-SERVICES = ("link", "bus")
+SERVICES = ("link", "bus", "motor", "esp")
 
 # 服务 → (构建脚本, 产物 exe 相对 dist/<service> 的路径)
 PRODUCTS = {
     "link": ("link/build.py", Path("omni-link-backend") / "omni-link-backend"),
     "bus": ("bus/build.py", Path("omni-bus-backend") / "omni-bus-backend"),
+    "motor": ("motor/build.py", Path("omni-motor-backend") / "omni-motor-backend"),
+    "esp": ("esp/build.py", Path("omni-esp-backend") / "omni-esp-backend"),
 }
 
 
@@ -110,7 +116,7 @@ def selfcheck_exe(service: str, exe: Path, timeout: float = 180.0) -> None:
 
 def main() -> int:
     _configure_stdio()
-    parser = argparse.ArgumentParser(description="构建 OMNI 后端产物（link / bus）")
+    parser = argparse.ArgumentParser(description="构建 OMNI 后端产物（link / bus / motor / esp）")
     parser.add_argument("--service", default="all", choices=(*SERVICES, "all"),
                         help="要构建的服务，默认 all")
     parser.add_argument("--python", default=None, help="构建用解释器，默认当前解释器")

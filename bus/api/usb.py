@@ -29,6 +29,12 @@ class CaptureStartRequest(BaseModel):
     device_id: str = Field(..., description="设备 ID，如 \\\\.\\USBPcap1")
     usbpcap_path: str | None = Field(None, description="USBPcapCMD.exe 路径覆盖")
     snaplen: int | None = Field(None, ge=64, le=16 * 1024 * 1024, description="快照长度")
+    bufferlen: int | None = Field(
+        None, ge=4096, le=134217728, description="USBPcap 内部缓冲字节数"
+    )
+    devices: str | None = Field(
+        None, description="只抓指定设备地址，逗号分隔，如 1,2,3"
+    )
 
 
 class CaptureSaveRequest(BaseModel):
@@ -58,7 +64,12 @@ async def capture_status():
 @router.post("/capture/start")
 async def capture_start(req: CaptureStartRequest):
     """开始实时捕获（需要 USBPcap 驱动与管理员授权）"""
-    return usb_manager.start(req.device_id, {"usbpcapPath": req.usbpcap_path, "snaplen": req.snaplen})
+    return usb_manager.start(req.device_id, {
+        "usbpcapPath": req.usbpcap_path,
+        "snaplen": req.snaplen,
+        "bufferlen": req.bufferlen,
+        "devices": req.devices,
+    })
 
 
 @router.post("/capture/stop")
@@ -93,7 +104,15 @@ async def transfers(
     endpoint: int | None = Query(None, ge=0, le=255),
     status: str | None = Query(None, description="ok / error"),
     min_length: int | None = Query(None, ge=0, alias="minLength"),
+    vid: str | None = Query(None, description="按设备 VID 过滤，如 0xC251"),
+    pid: str | None = Query(None, description="按设备 PID 过滤，如 0x0002"),
     q: str | None = Query(None, description="摘要/设备号文本搜索"),
+    from_time: float | None = Query(
+        None, ge=0, alias="fromTime", description="起始时间（epoch 秒，闭区间）"
+    ),
+    to_time: float | None = Query(
+        None, ge=0, alias="toTime", description="结束时间（epoch 秒，闭区间）"
+    ),
 ):
     types = [item.strip() for item in (type or "").split(",") if item.strip()]
     filters = {
@@ -104,7 +123,11 @@ async def transfers(
         "endpoint": endpoint,
         "status": status,
         "minLength": min_length,
+        "vid": vid,
+        "pid": pid,
         "q": q,
+        "fromTs": from_time,
+        "toTs": to_time,
     }
     return usb_manager.query(
         limit=limit, before_id=before_id, after_id=after_id, filters=filters

@@ -395,6 +395,11 @@ class ElfBackend:
     def is_loaded(self, uid: str) -> bool:
         return self._get(uid) is not None
 
+    def loaded_uids(self) -> list[str]:
+        """当前已加载 ELF 的 uid 列表（诊断用：排查前后端 uid 不一致）"""
+        with self._lock:
+            return list(self._entries.keys())
+
     def get_path(self, uid: str) -> Optional[str]:
         entry = self._get(uid)
         return entry["path"] if entry else None

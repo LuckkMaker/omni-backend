@@ -14,9 +14,13 @@ import threading
 import logging
 from typing import Optional
 
-from core.pyocd_backend import backend
+from core.pyocd_backend import backend, is_link_fault, link_fault_hint
 from core.events import event_manager
+
 from core.command_examples import COMMAND_EXAMPLES
+
+def _log_commander(level: str, message: str) -> None:
+    event_manager.log(level, message.removeprefix("Commander: "), "commander")
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +32,6 @@ OFFLINE_COMMANDS = {'list', 'help', 'exit', 'quit', '!'}
 # 上一条命令若因目标失联/探针挂死永不返回，会一直持有该锁；不设超时的话，
 # 后续所有 halt/step/regs 请求都会永远排队（实机报告 P1-2）。
 COMMAND_LOCK_TIMEOUT = 15.0
-
 
 class CommanderBackend:
     """Commander 命令执行后端
@@ -351,7 +354,7 @@ class CommanderBackend:
             msg = (f"上一个调试操作在 {int(COMMAND_LOCK_TIMEOUT)} 秒内仍未结束（可能已挂起）。"
                    "请断开并重新连接探针；若后端仍无响应，执行 `omni backend stop` 后重启。")
             logger.warning(f"Commander lock timeout for {uid[:16]}: {msg}")
-            event_manager.log("warning", f"Commander: {msg}")
+            _log_commander("warning", f"Commander: {msg}")
             return {"success": False, "output": "", "error": msg, "command": command}
         try:
             return self._execute_locked(uid, command, is_offline_cmd)
@@ -431,6 +434,13 @@ class CommanderBackend:
                 # 如果错误消息为空，用异常类型名替代
                 if not error_msg:
                     error_msg = f"{exc_type}"
+
+                # USB 链路失效：把会话标成 error（probe list 不再骗人），并在错误里
+                # 直接给出恢复命令。只报 "[Errno 5] Input/Output Error" 时用户只会
+                # 去重启后端/重新插拔，其实 force 重连就能恢复（实机报告 2026-12-16）。
+                if is_link_fault(e):
+                    backend.mark_link_fault(uid, e)
+                    error_msg = f"{error_msg}（{link_fault_hint(uid)}）"
 
                 logger.warning(f"Command '{command}' failed: {exc_type}: {error_msg}")
                 return {

@@ -82,6 +82,7 @@ from .st import target_STM32H7B0xx
 from .st import target_STM32L031x6
 from .st import target_STM32L432xx
 from .st import target_STM32L475xx
+from .st import target_STM32G4xx
 # from . import target_MAX32600
 # from . import target_MAX32620
 # from . import target_MAX32625
@@ -210,8 +211,20 @@ BUILTIN_TARGETS = {
           'stm32l475xc' : target_STM32L475xx.STM32L475xC,
           'stm32l475xe' : target_STM32L475xx.STM32L475xE,
           'stm32l475xg' : target_STM32L475xx.STM32L475xG,
-          'g32f463xc' : target_G32F463xC.G32F463xC,
-          'g32f401x8' : target_G32F401x8.G32F401x8,
+          'g32f401c8' : target_G32F401x8.G32F401C8,
+          'g32f401t8' : target_G32F401x8.G32F401T8,
+          'g32f401k8' : target_G32F401x8.G32F401K8,
+          'g32f462kc' : target_G32F463xC.G32F462KC,
+          'g32f462cc' : target_G32F463xC.G32F462CC,
+          'g32f462rc' : target_G32F463xC.G32F462RC,
+          'g32f463kc' : target_G32F463xC.G32F463KC,
+          'g32f463cc' : target_G32F463xC.G32F463CC,
+          'g32f463rc' : target_G32F463xC.G32F463RC,
+          'g32f464kc' : target_G32F463xC.G32F464KC,
+          'g32f464cc' : target_G32F463xC.G32F464CC,
+          'g32f464rc' : target_G32F463xC.G32F464RC,
+          'g32f464cf' : target_G32F463xC.G32F464CF,
+          'g32f464rf' : target_G32F463xC.G32F464RF,
           'g32f002x5' : target_G32F002x5.G32F002x5,
           'g32f031x8' : target_G32F031x8.G32F031x8,
           'g32m3101x8' : target_G32M3101x8.G32M3101x8,
@@ -230,3 +243,6 @@ BUILTIN_TARGETS = {
           'apm32f427xg' : target_APM32F427xx.APM32F427xG,
           'apm32f465xe' : target_APM32F465xx.APM32F465xE,
          }
+
+# STM32G4 按型号别名注册（同一容量/系列共用一个目标类）
+BUILTIN_TARGETS.update(target_STM32G4xx.ALIASES)

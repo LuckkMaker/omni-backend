@@ -103,6 +103,9 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(page["total"], 4)
         rows = page["items"]
         self.assertEqual([row["id"] for row in rows], [1, 2, 3, 4])
+        self.assertEqual(page["oldestId"], 1)
+        self.assertEqual(page["nextId"], 5)
+        self.assertEqual(page["buffered"], 4)
         self.assertEqual(rows[2]["typeLabel"], "bulk")
         self.assertEqual(rows[2]["summary"], "BULK IN 5B")
         self.assertEqual(rows[3]["statusName"], "STALL_PID")
@@ -138,6 +141,14 @@ class ManagerTests(unittest.TestCase):
 
         search = self.manager.query(limit=10, filters={"q": "BULK"})
         self.assertEqual(search["total"], 1)
+
+        all_total = self.manager.query(limit=10)["total"]
+        by_vid = self.manager.query(limit=10, filters={"vid": "0x1234"})
+        self.assertEqual(by_vid["total"], all_total)
+        by_pid = self.manager.query(limit=10, filters={"pid": "5678"})
+        self.assertEqual(by_pid["total"], all_total)
+        no_match = self.manager.query(limit=10, filters={"vid": "0x9999"})
+        self.assertEqual(no_match["total"], 0)
 
     def test_export_and_clear(self):
         self.manager.open_file(str(self.path))
@@ -193,16 +204,33 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(status["totals"]["other"], 1)
         row = self.manager.query()["items"][0]
         self.assertEqual(row["typeLabel"], "urb")
-        self.assertEqual(row["summary"], "URB_0x001E")
+        self.assertEqual(row["summary"], "SYNC_RESET_PIPE_AND_CLEAR_STALL")
 
-    def test_start_requires_elevation(self):
+    def test_start_is_not_blocked_by_elevation(self):
+        # 2026-11-26：USBPcap 1.5.4 在普通用户下也能抓包，后端不再预先按提权拒绝。
+        # 这里只断言"不再因为非管理员而直接失败"。
         if is_elevated():
             self.skipTest("当前进程已是管理员，跳过非提权校验")
         if not find_usbpcap():
             self.skipTest("本机未安装 USBPcap")
         result = self.manager.start(r"\\.\USBPcap1")
+        self.assertNotEqual(result.get("code"), "not_elevated")
+        if result.get("success"):
+            self.manager.stop()
+
+    def test_start_rejects_invalid_options(self):
+        if not is_windows():
+            self.skipTest("抓包参数校验仅 Windows 可用")
+        result = self.manager.start(r"\\.\USBPcap1", {"bufferlen": 100})
         self.assertFalse(result["success"])
-        self.assertEqual(result["code"], "not_elevated")
+        self.assertEqual(result["code"], "invalid_bufferlen")
+
+        result = self.manager.start(r"\\.\USBPcap1", {"bufferlen": "abc"})
+        self.assertEqual(result["code"], "invalid_bufferlen")
+
+        result = self.manager.start(r"\\.\USBPcap1", {"devices": "1,x"})
+        self.assertFalse(result["success"])
+        self.assertEqual(result["code"], "invalid_devices")
 
     def test_environment_shape(self):
         env = self.manager.environment(use_cache=False)
