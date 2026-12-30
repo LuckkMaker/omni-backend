@@ -313,3 +313,11 @@ protocol 仍为 1：
   - 命令级错误以 HTTP 200 + `success:false` 返回并保留后端错误原文；仅允许服务端注册表/白名单命令，不开放任意 OpenOCD Tcl 透传。
 - 对应调试能力通过 `GET /api/esp/channels` 的 `usb-jtag` transport capabilities 暴露（新增 `debug.step`/`debug.bp`/`debug.elf`/`debug.source`/`debug.stack`/`debug.locals`/`debug.disasm`/`debug.functions`/`debug.callgraph`/`debug.eval`）；无硬件时仅目录路由可用，`exec` 的连接/租约错误按原 debug API 语义返回。
   CLI `omni debug stop [--run]` 消费该接口，默认不改变目标当前状态。
+
+## 12. ESP 断点配置快照（esp 0.5.1，protocol 1）
+
+`esp` 0.5.1 在现有 `GET /api/esp/{uid}/debug/bp` 响应上只增字段，路由与 `breakpoints`（OpenOCD 当前活动断点）保持兼容，`PROTOCOL_VERSION` 仍为 1：
+
+- 新增 `configured_breakpoints`：按地址返回后端保存的断点配置，每项至少包含 `address`、`length`、`hardware`、`enabled`、`active`（当前是否在 OpenOCD 活动列表中）；通过源码行添加的断点附带 `source: {file, line}`。
+- 已禁用的断点仍保留在 `configured_breakpoints`（`enabled:false`、`active:false`），重新启用或重启会话后由后端重下；`breakpoints` 字段不包含它们，旧 Commander/CLI 调用方无需修改。
+- `POST /api/esp/{uid}/debug/bp` 的源码行形式（`file`/`line`）会把 `source` 保存到配置表；按地址添加的断点 `source` 为空。

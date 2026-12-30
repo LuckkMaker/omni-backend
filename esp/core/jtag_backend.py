@@ -507,7 +507,12 @@ class EspJtagBackend:
         if address is None:
             raise EspError(f"GDB 未找到源码行 {spec}（确认已加载匹配 ELF，路径为 ELF 内记录路径或其匹配形式）", 400)
         result = self.debug_bp_add(uid, address, length, True)
-        result["source"] = {"file": file_path, "line": int(line)}
+        source = {"file": file_path, "line": int(line)}
+        with self._lock:
+            for bp in self._breakpoints.get(uid, []):
+                if int(bp["address"]) == int(address):
+                    bp["source"] = dict(source)
+        result["source"] = dict(source)
         return result
 
     def debug_bp_set_enabled_source(self, uid: str, file_path: str, line: int,
@@ -524,7 +529,22 @@ class EspJtagBackend:
         return self.debug_bp_set_enabled(uid, address, enabled)
 
     def debug_bp_list(self, uid: str) -> dict:
-        return self._call(uid, lambda s: s.list_breakpoints())
+        data = self._call(uid, lambda s: s.list_breakpoints())
+        with self._lock:
+            stored = [
+                {**bp, **({"source": dict(bp["source"])} if bp.get("source") else {})}
+                for bp in self._breakpoints.get(uid, [])
+            ]
+        active = {
+            int(item["address"])
+            for item in data.get("breakpoints", [])
+            if isinstance(item, dict) and "address" in item
+        }
+        data["configured_breakpoints"] = [
+            {**bp, "active": int(bp["address"]) in active}
+            for bp in stored
+        ]
+        return data
 
     def debug_bp_set_enabled(self, uid: str, address: int, enabled: bool) -> dict:
         with self._lock:
