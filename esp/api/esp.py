@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -121,6 +122,13 @@ def _verify_transport(transport: str) -> None:
                             detail=f"不支持的 ESP 传输: {transport}（cdc / jtag）")
 
 
+def _prepare_image(req, options: dict) -> tuple[str, str | None]:
+    try:
+        return esp_backend.prepare_image(req.file_path, options)
+    except EspError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+
+
 @router.get("/esp/channels")
 async def list_esp_channels():
     return {"channels": esp_backend.list_channels()}
@@ -135,27 +143,42 @@ async def info_esp(uid: str):
 async def program_esp(uid: str, req: EspProgramRequest):
     options = req.model_dump()
     _verify_transport(req.transport)
-    if req.transport == "jtag":
+    path, temp = _prepare_image(req, options)
+    try:
+        if req.transport == "jtag":
+            return _call(
+                jtag_backend.program, uid, path,
+                req.base_address if req.base_address is not None else (req.flash_offset or 0),
+                req.verify, req.reset, req.erase, options,
+            )
         return _call(
-            jtag_backend.program, uid, req.file_path,
+            esp_backend.program, uid, path,
             req.base_address if req.base_address is not None else (req.flash_offset or 0),
             req.verify, req.reset, req.erase, options,
         )
-    return _call(
-        esp_backend.program, uid, req.file_path,
-        req.base_address if req.base_address is not None else (req.flash_offset or 0),
-        req.verify, req.reset, req.erase, options,
-    )
+    finally:
+        if temp:
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
 
 
 @router.post("/esp/{uid}/flash/verify")
 async def verify_esp(uid: str, req: EspVerifyRequest):
     _verify_transport(req.transport)
-    if req.transport == "jtag":
-        return _call(jtag_backend.verify, uid, req.file_path, req.base_address,
-                     req.model_dump())
-    return _call(esp_backend.verify, uid, req.file_path, req.base_address,
-                 req.model_dump())
+    options = req.model_dump()
+    path, temp = _prepare_image(req, options)
+    try:
+        if req.transport == "jtag":
+            return _call(jtag_backend.verify, uid, path, req.base_address, options)
+        return _call(esp_backend.verify, uid, path, req.base_address, options)
+    finally:
+        if temp:
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
 
 
 @router.post("/esp/{uid}/flash/erase")

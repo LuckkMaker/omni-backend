@@ -232,6 +232,132 @@ class EspSerialJtagBackend:
             "--flash-size", str(req.get("flash_size") or DEFAULT_FLASH_SIZE),
         ]
 
+    @staticmethod
+    def _flash_size_bytes(name: str) -> int:
+        match = re.match(r"^\s*(\d+)\s*([kKmM]?)", str(name or DEFAULT_FLASH_SIZE))
+        if not match:
+            return 16 * 1024 * 1024
+        scale = {"k": 1024, "m": 1024 * 1024}.get(match.group(2).lower(), 1)
+        return int(match.group(1)) * scale
+
+    def _esptool_command(self) -> list[str]:
+        esptool = self._esptool_provider()
+        if not esptool:
+            raise EspError(
+                "未找到 esptool：设置 OMNI_ESPTOOL，或安装 ESP-IDF Python 环境", 503)
+        return list(esptool)
+
+    def _convert_elf_image(self, file_path: str, options: dict) -> str:
+        """用 esptool elf2image 把 ELF 转成与构建产物一致的 Simple Boot 镜像。"""
+        fd, tmp_path = tempfile.mkstemp(prefix="omni-esp-image-", suffix=".bin")
+        os.close(fd)
+        chip = str(options.get("chip") or ESP_CHIP)
+        command = [
+            *self._esptool_command(), "--chip", chip, "elf2image",
+            "--ram-only-header", *self._flash_args(options),
+            "-o", tmp_path, file_path,
+        ]
+        try:
+            result = self._runner(
+                command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", timeout=120,
+            )
+        except Exception as exc:
+            os.remove(tmp_path)
+            raise EspError(f"ELF 转 ESP 镜像失败: {exc}", 400) from None
+        if result.returncode != 0:
+            output = (result.stdout or "").strip()[-600:]
+            os.remove(tmp_path)
+            raise EspError(f"ELF 转 ESP 镜像失败（exit={result.returncode}）: {output}", 400)
+        if not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) == 0:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise EspError("ELF 转 ESP 镜像失败：esptool 没有生成镜像", 400)
+        return tmp_path
+
+    def _convert_hex_image(self, file_path: str, options: dict) -> str:
+        """把按 Flash 偏移编址的 Intel HEX 转成临时 bin。
+
+        omni build 的 omni.hex 是 objcopy 按 ELF 装载地址生成的（0x3F... 附近），
+        不是 Flash 偏移，不能当烧录镜像；这种情况明确提示改用 omni.elf/omni.bin。
+        """
+        memory: dict[int, int] = {}
+        base = 0
+        try:
+            with open(file_path, "r", encoding="ascii", errors="ignore") as fh:
+                for lineno, line in enumerate(fh, 1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if not line.startswith(":"):
+                        raise EspError(f"HEX 第 {lineno} 行不是 Intel HEX 记录", 400)
+                    try:
+                        record = bytes.fromhex(line[1:])
+                    except ValueError:
+                        raise EspError(f"HEX 第 {lineno} 行不是合法十六进制", 400) from None
+                    if len(record) < 5 or record[0] != len(record) - 5:
+                        raise EspError(f"HEX 第 {lineno} 行长度不匹配", 400)
+                    if sum(record) & 0xFF:
+                        raise EspError(f"HEX 第 {lineno} 行校验和错误", 400)
+                    addr = (record[1] << 8) | record[2]
+                    kind = record[3]
+                    data = record[4:-1]
+                    if kind == 0:
+                        for offset, value in enumerate(data):
+                            memory[base + addr + offset] = value
+                    elif kind == 1:
+                        break
+                    elif kind == 2:
+                        base = ((data[0] << 8) | data[1]) << 4 if len(data) >= 2 else 0
+                    elif kind == 4:
+                        base = (((data[0] << 8) | data[1]) << 16) if len(data) >= 2 else 0
+                    elif kind in (3, 5):
+                        continue
+                    else:
+                        raise EspError(f"HEX 第 {lineno} 行记录类型不支持: {kind:02X}", 400)
+        except OSError as exc:
+            raise EspError(f"读取 HEX 失败: {exc}", 400) from None
+        if not memory:
+            raise EspError("HEX 文件没有数据记录", 400)
+        max_addr = max(memory)
+        flash_bytes = self._flash_size_bytes(str(options.get("flash_size") or DEFAULT_FLASH_SIZE))
+        if max_addr >= flash_bytes:
+            raise EspError(
+                f"HEX 地址 0x{max_addr:08X} 超出 Flash 容量 0x{flash_bytes:X}："
+                "omni build 的 omni.hex 是 ELF 装载地址（不是 Flash 偏移），不能直接烧录；"
+                "请改传 omni.elf（自动转换）或 omni.bin", 400)
+        image = bytearray([0xFF]) * (max_addr + 1)
+        for addr, value in memory.items():
+            image[addr] = value
+        fd, tmp_path = tempfile.mkstemp(prefix="omni-esp-hex-", suffix=".bin")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(image)
+        except Exception:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
+        return tmp_path
+
+    def prepare_image(self, file_path: str, options: dict) -> tuple[str, str | None]:
+        """返回可交给 esptool/OpenOCD 的 bin 路径，以及需清理的临时文件。"""
+        if not file_path or not os.path.isfile(file_path):
+            raise EspError(f"固件文件不存在: {file_path}", 400)
+        with open(file_path, "rb") as fh:
+            head = fh.read(4)
+        lower = file_path.lower()
+        if head.startswith(b"\x7fELF") or lower.endswith((".elf", ".axf")):
+            tmp = self._convert_elf_image(file_path, options)
+            return tmp, tmp
+        if head.startswith(b":") or lower.endswith(".hex"):
+            tmp = self._convert_hex_image(file_path, options)
+            return tmp, tmp
+        return file_path, None
+
     def _run(self, uid: str, args: list[str], timeout: int = 180) -> _Operation:
         with self._busy_guard:
             if uid in self._busy:

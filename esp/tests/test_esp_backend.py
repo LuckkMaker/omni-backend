@@ -221,6 +221,77 @@ class EspBackendOperationTest(unittest.TestCase):
                 self.assertEqual(runner.calls, [])
                 com_lease.release("COM23")
 
+    def test_prepare_image_converts_elf_with_elf2image(self):
+        elf = os.path.join(self.temp.name, "omni.elf")
+        with open(elf, "wb") as fh:
+            fh.write(b"\x7fELF" + b"\x00" * 60)
+        image = b"\xE9" + b"\x5A" * 31
+
+        class ConvRunner(_Runner):
+            def __call__(self, command, **kwargs):
+                self.calls.append(command)
+                if "elf2image" in command:
+                    out = command[command.index("-o") + 1]
+                    with open(out, "wb") as fh:
+                        fh.write(image)
+                return subprocess.CompletedProcess(command, 0, "")
+
+        runner = ConvRunner()
+        backend, _ = self._backend(runner)
+        path, temp = backend.prepare_image(elf, {
+            "chip": "esp32s3", "flash_mode": "dio",
+            "flash_freq": "40m", "flash_size": "16MB",
+        })
+        try:
+            self.assertEqual(path, temp)
+            self.assertEqual(Path(path).read_bytes(), image)
+            cmd = runner.calls[0]
+            self.assertEqual(cmd[:6], [
+                "esptool-mock", "--chip", "esp32s3", "elf2image", "--ram-only-header",
+                "--flash-mode",
+            ])
+            self.assertIn("--flash-freq", cmd)
+            self.assertEqual(cmd[-1], elf)
+        finally:
+            if temp:
+                os.remove(temp)
+
+    @staticmethod
+    def _intel_hex(records: list[tuple[int, bytes, int]]) -> str:
+        lines = []
+        for kind, data, address in records:
+            raw = bytes([len(data), (address >> 8) & 0xFF, address & 0xFF, kind]) + data
+            checksum = (-sum(raw)) & 0xFF
+            lines.append(":" + (raw + bytes([checksum])).hex().upper())
+        return "\n".join(lines) + "\n"
+
+    def test_prepare_image_converts_flash_addressed_hex(self):
+        hex_path = os.path.join(self.temp.name, "flash.hex")
+        with open(hex_path, "w", encoding="ascii") as fh:
+            fh.write(self._intel_hex([(0, b"\xE9\x01\x02\x03", 0), (1, b"", 0)]))
+        backend, _ = self._backend()
+        path, temp = backend.prepare_image(hex_path, {"flash_size": "16MB"})
+        try:
+            self.assertEqual(path, temp)
+            self.assertEqual(Path(path).read_bytes(), b"\xE9\x01\x02\x03")
+        finally:
+            if temp:
+                os.remove(temp)
+
+    def test_prepare_image_rejects_ram_addressed_hex(self):
+        hex_path = os.path.join(self.temp.name, "omni.hex")
+        with open(hex_path, "w", encoding="ascii") as fh:
+            fh.write(self._intel_hex([
+                (4, b"\x3F\xC9", 0),
+                (0, b"\x44\x3A\x2F\x77", 0x1510),
+                (1, b"", 0),
+            ]))
+        backend, _ = self._backend()
+        with self.assertRaises(EspError) as ctx:
+            backend.prepare_image(hex_path, {"flash_size": "16MB"})
+        self.assertIn("omni.elf", str(ctx.exception))
+        self.assertIn("omni.bin", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
