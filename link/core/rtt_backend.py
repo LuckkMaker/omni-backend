@@ -334,7 +334,7 @@ class _RttSession:
     """
 
     __slots__ = ("uid", "cb", "lock", "running", "stop", "thread",
-                 "up_channel", "down_channel", "expect_reset",
+                 "up_channel", "down_channel", "expect_reset", "native_link",
                  "cb_address")
 
     def __init__(self, uid: str, cb, up_channel: int, down_channel: int):
@@ -354,6 +354,8 @@ class _RttSession:
         # bootloader 直接跳 app（不复位）时没有复位事件，但 app 的 .bss 会覆盖
         # boot 的控制块，地址上的 "SEGGER RTT" 标识随之消失，据此判定固件已切换。
         self.cb_address = getattr(cb, '_omni_cb_address', None)
+        # J-Link 原生 RTT 句柄（pyocd 逐次内存读在目标 WFI 时可能读回 0）。
+        self.native_link = None
 
 
 class RTTBackend:
@@ -925,6 +927,11 @@ class RTTBackend:
                     previous.stop.set()
                     previous.running.clear()
 
+            # J-Link 原生 RTT 在目标暂停时绑定控制块，随后由 DLL 后台搬运数据；
+            # 目标 WFI 时 pyocd 的逐次内存读读回全 0，原生 RTT 不受影响。
+            session.native_link = self._start_native_rtt(
+                uid, getattr(cb, "_omni_cb_address", None))
+
             # 找到控制块后恢复目标运行（对标 CLI：search → resume）
             try:
                 target.resume()
@@ -957,6 +964,55 @@ class RTTBackend:
             _log_rtt("error", f"RTT: start failed: {e}")
             event_manager.emit("rtt.error", {"uid": uid, "error": str(e)})
             return {"success": False, "error": str(e)}
+
+    @staticmethod
+    def _native_jlink_link(uid: str):
+        """返回该探针的 pylink.JLink（仅 J-Link），其他探针返回 None。"""
+        try:
+            py_session = backend._get_session(uid)
+            probe = getattr(py_session, "probe", None)
+            if probe is None:
+                return None
+            from pyocd.probe.jlink_probe import JLinkProbe
+            if not isinstance(probe, JLinkProbe):
+                return None
+            return getattr(probe, "_link", None)
+        except Exception:
+            return None
+
+    def _start_native_rtt(self, uid: str, cb_address: Optional[int]):
+        """在目标暂停时启动 J-Link 原生 RTT；不可用时返回 None 走逐次内存读。"""
+        link = self._native_jlink_link(uid)
+        if link is None or not cb_address:
+            return None
+        try:
+            try:
+                link.rtt_stop()
+            except Exception:
+                pass
+            link.rtt_start(cb_address)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                try:
+                    if int(link.rtt_get_num_up_buffers()) > 0:
+                        return link
+                except Exception:
+                    pass
+                time.sleep(0.05)
+            try:
+                link.rtt_stop()
+            except Exception:
+                pass
+            _log_rtt("warning",
+                     "J-Link 原生 RTT 启动超时，回退逐次内存读取")
+        except Exception as e:
+            try:
+                link.rtt_stop()
+            except Exception:
+                pass
+            _log_rtt("warning",
+                     f"J-Link 原生 RTT 不可用，回退逐次内存读取: {e}")
+        return None
 
     @staticmethod
     def _is_stale_block(cb) -> bool:
@@ -1211,7 +1267,12 @@ class RTTBackend:
                     # 遍历所有 up channels，分别读取并推送
                     for up_idx, up_ch in enumerate(session.cb.up_channels):
                         try:
-                            data = up_ch.read()
+                            if session.native_link is not None:
+                                limit = max(1, min(int(getattr(up_ch, "size", 0) or 4096), 4096))
+                                data = session.native_link.rtt_read(up_idx, limit)
+                                data = bytes(data) if data else None
+                            else:
+                                data = up_ch.read()
                         except Exception:
                             # 单个通道读取失败不影响其他通道
                             data = None
@@ -1279,6 +1340,10 @@ class RTTBackend:
         """
         addr = session.cb_address
         if not addr:
+            return False
+        # J-Link 原生 RTT 会话仍用 pyocd 读内存会读回 0（目标 WFI 时），
+        # 不能据此判定控制块被覆盖；复位/暂停由 DHCSR 检测。
+        if getattr(session, "native_link", None) is not None:
             return False
         try:
             head = bytes(target.read_memory_block8(addr, RTT_CB_ID_LEN))
@@ -1815,6 +1880,13 @@ class RTTBackend:
             thread = session.thread
             if thread is not None and thread is not threading.current_thread():
                 thread.join(timeout=1.0)
+            native_link = getattr(session, "native_link", None)
+            if native_link is not None:
+                try:
+                    native_link.rtt_stop()
+                except Exception:
+                    pass
+                session.native_link = None
 
         _log_rtt("info", f"RTT: stopped (reason={reason})")
         event_manager.emit("rtt.stopped", {"uid": uid, "reason": reason})

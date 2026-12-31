@@ -309,7 +309,7 @@ class SerialBackend:
         count = max(1, int(count))
         payload = build_pattern(pattern, size, seed)
         timeout = max(0.05, float(timeout_ms) / 1000.0)
-        cursor = self._capture.next_seq
+        cursor = self._capture.next_seq()
         iterations = 0
         mismatches = 0
         bytes_each_way = 0
@@ -359,6 +359,7 @@ class SerialBackend:
             "throughputKiBs": round(bytes_each_way / elapsed / 1024, 2) if elapsed > 0 else 0,
             "mismatches": mismatches,
             "firstError": first_error,
+            "next_seq": self._capture.next_seq(),
         }
 
     def update(self, patch: dict) -> dict:
